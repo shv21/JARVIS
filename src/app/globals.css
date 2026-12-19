@@ -1,0 +1,94 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-ink-950 text-slate-200 antialiased;
+  background-image:
+    radial-gradient(1200px 600px at 12% -10%, rgba(34, 211, 238, 0.09), transparent 60%),
+    radial-gradient(900px 520px at 100% 0%, rgba(79, 141, 255, 0.08), transparent 55%),
+    radial-gradient(800px 600px at 60% 110%, rgba(34, 211, 238, 0.05), transparent 60%);
+  background-attachment: fixed;
+}
+
+.jarvis-grid {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+
+.panel {
+  @apply rounded-2xl border border-white/10 bg-ink-850/80 shadow-panel backdrop-blur-sm;
+}
+
+.panel-header {
+  @apply flex items-center justify-between gap-2 border-b border-white/5 px-4 py-3;
+}
+
+.field-input {
+  @apply w-full rounded-lg border border-white/10 bg-ink-900/70 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-neon-500/60 focus:outline-none focus:ring-2 focus:ring-neon-500/20;
+}
+
+.field-label {
+  @apply mb-1 block text-[11px] font-medium uppercase tracking-wider text-slate-400;
+}
+
+.btn {
+  @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+.btn-primary {
+  @apply btn bg-neon-500 text-ink-950 hover:bg-neon-400;
+}
+
+.btn-ghost {
+  @apply btn border border-white/10 bg-white/5 text-slate-200 hover:bg-white/10;
+}
+
+.btn-danger {
+  @apply btn border border-red-500/30 bg-red-500/10 text-red-300 hover:bg-red-500/20;
+}
+
+.status-dot {
+  @apply h-1.5 w-1.5 rounded-full;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #1b2c45 transparent;
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: #1b2c45;
+  border-radius: 9999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

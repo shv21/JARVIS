@@ -1,0 +1,32 @@
+// Prisma client is generated from prisma/schema.prisma
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Job {
+  id               String    @id @default(cuid())
+  title            String
+  company          String
+  location         String?
+  employmentType   String?
+  salaryMin        Int?
+  salaryMax        Int?
+  salaryCurrency   String?   @default("INR")
+  description      String?
+  applicationUrl   String?
+  status           String    @default("saved") // saved | applied | interview | offer | rejected | withdrawn
+  dateAdded        DateTime  @default(now())
+  applicationDate  DateTime?
+  followUpDate     DateTime?
+  notes            String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([status])
+  @@index([company])
+}

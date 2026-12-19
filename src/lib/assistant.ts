@@ -1,0 +1,434 @@
+import { chatJson, isOllamaAvailable, type ChatMessage } from './ollama';
+import {
+  extractJobSlotsFromText,
+  fallbackClassify,
+  isAffirmative,
+  isNegative,
+  isSkip,
+} from './fallbackParser';
+import { executeTool, findJobsByHint, getStatistics, toJobSummary } from './tools';
+import { JOB_STATUSES, type JobStatus } from './schemas';
+
+/**
+ * Conversation orchestrator for JARVIS.
+ *
+ * The add-job conversation is a slot-filling state machine owned by the server;
+ * the local model only extracts fields / classifies intent as strict JSON.
+ * Everything it returns is validated, and tools are executed by the registry -
+ * the model never touches the database directly.
+ */
+
+export type AddJobSlots = {
+  title?: string;
+  company?: string;
+  location?: string;
+  applicationUrl?: string;
+  salaryMin?: number;
+  salaryMax?: number;
+  salaryCurrency?: string;
+  employmentType?: string;
+};
+
+export type PendingState =
+  | {
+      type: 'add_job';
+      stage: 'collect' | 'confirm';
+      slots: AddJobSlots;
+      asked: string[];
+    }
+  | { type: 'delete_job'; jobId: string; title: string; company: string }
+  | null;
+
+export type AssistantReply = {
+  reply: string;
+  pending: PendingState;
+  refreshJobs?: boolean;
+  jobs?: ReturnType<typeof toJobSummary>[];
+  aiUsed: boolean;
+};
+
+const OPTIONAL_SLOTS = ['location', 'applicationUrl', 'salary'] as const;
+
+const EXTRACT_SYSTEM = `You extract job details from a conversation for a job-tracking assistant.
+Return JSON only, no prose, with exactly these keys:
+{"title":"","company":"","location":"","applicationUrl":"","salaryMin":null,"salaryMax":null,"salaryCurrency":"","employmentType":"","skipped":[]}
+Rules:
+- Only fill a field if the user stated it. Never invent values.
+- "skipped" lists field names the user explicitly skipped or said they do not know (e.g. "location","applicationUrl","salary").
+- applicationUrl must be a real URL the user gave; otherwise "".
+- salaryMin/Max are yearly numbers in the currency the user mentioned (convert "12 LPA" to 1200000); null when unknown.
+- employmentType: one of "full-time","part-time","internship","contract","" .
+- Keep title/company exactly as the user said them.`;
+
+const INTENT_SYSTEM = `You are the intent classifier for JARVIS, a personal job assistant.
+Available actions and args:
+- add_job: {} (user wants to add/create a job)
+- list_jobs: {"status": optional one of saved|applied|interview|offer|rejected|withdrawn, "search": optional string}
+- pending_followups: {}
+- statistics: {}
+- applied_count: {}
+- update_status: {"companyOrTitle": string from the user, "status": one of saved|applied|interview|offer|rejected|withdrawn}
+- delete_job: {"companyOrTitle": string}
+- find_pending: {}
+- smalltalk: {"topic": string} (anything else, including greetings and questions)
+Return JSON only: {"intent":"...", "args":{...}}`;
+
+function mergeSlots(current: AddJobSlots, incoming: AddJobSlots): AddJobSlots {
+  const next: AddJobSlots = { ...current };
+  for (const [key, value] of Object.entries(incoming)) {
+    if (value === undefined || value === null || value === '') continue;
+    (next as Record<string, unknown>)[key] = value;
+  }
+  return next;
+}
+
+function cleanSlots(raw: Record<string, unknown> | null): { slots: AddJobSlots; skipped: string[] } {
+  if (!raw) return { slots: {}, skipped: [] };
+  const str = (v: unknown, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+  const num = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : undefined;
+  };
+  const skipped = Array.isArray(raw.skipped) ? raw.skipped.map((s) => String(s).toLowerCase()) : [];
+  const employment = str(raw.employmentType, 40).toLowerCase();
+  return {
+    slots: {
+      title: str(raw.title) || undefined,
+      company: str(raw.company) || undefined,
+      location: str(raw.location) || undefined,
+      applicationUrl: str(raw.applicationUrl, 2000) || undefined,
+      salaryMin: num(raw.salaryMin),
+      salaryMax: num(raw.salaryMax),
+      salaryCurrency: str(raw.salaryCurrency, 10) || undefined,
+      employmentType: ['full-time', 'part-time', 'internship', 'contract'].includes(employment)
+        ? employment
+        : undefined,
+    },
+    skipped,
+  };
+}
+
+async function extractSlots(
+  text: string,
+  history: ChatMessage[],
+  aiUp: boolean
+): Promise<{ slots: AddJobSlots; skipped: string[] }> {
+  // Deterministic extraction always runs; the model can add richer fields.
+  const regexSlots = extractJobSlotsFromText(text);
+  let llm: { slots: AddJobSlots; skipped: string[] } = { slots: {}, skipped: [] };
+
+  if (aiUp) {
+    const raw = await chatJson(EXTRACT_SYSTEM, [...history.slice(-6), { role: 'user', content: text }]);
+    llm = cleanSlots(raw);
+  }
+
+  return {
+    slots: mergeSlots(llm.slots, regexSlots),
+    skipped: llm.skipped,
+  };
+}
+
+function salaryLabel(slots: AddJobSlots): string {
+  if (!slots.salaryMin && !slots.salaryMax) return '';
+  const cur = slots.salaryCurrency || 'INR';
+  const fmt = (n: number) => `${cur} ${n.toLocaleString('en-IN')}`;
+  if (slots.salaryMin && slots.salaryMax && slots.salaryMin !== slots.salaryMax) {
+    return `, ${fmt(slots.salaryMin)}–${fmt(slots.salaryMax)}`;
+  }
+  return `, ${fmt((slots.salaryMin || slots.salaryMax) as number)}`;
+}
+
+function summarySentence(slots: AddJobSlots): string {
+  const loc = slots.location ? `, ${slots.location}` : '';
+  return `I have a ${slots.title} position at ${slots.company}${loc}${salaryLabel(slots)}`;
+}
+
+function describeJobList(jobs: Array<{ title: string; company: string; status: string }>): string {
+  if (jobs.length === 1) return `${jobs[0].title} at ${jobs[0].company} (${jobs[0].status})`;
+  return jobs.map((j) => `${j.title} at ${j.company} (${j.status})`).join('; ');
+}
+
+async function continueAddJob(
+  pending: Extract<PendingState, { type: 'add_job' }>,
+  text: string,
+  history: ChatMessage[],
+  aiUp: boolean
+): Promise<AssistantReply> {
+  // Confirmation stage: save / cancel / correct details.
+  if (pending.stage === 'confirm') {
+    if (isAffirmative(text)) {
+      const result = await executeTool('add_job', {
+        ...pending.slots,
+        status: 'saved',
+      });
+      if (!result.ok) {
+        return {
+          reply: `I couldn't save it: ${result.error}. Want to try again?`,
+          pending,
+          aiUsed: aiUp,
+        };
+      }
+      return {
+        reply: `Saved. ${pending.slots.title} at ${pending.slots.company} is now in your dashboard.`,
+        pending: null,
+        refreshJobs: true,
+        aiUsed: aiUp,
+      };
+    }
+    if (isNegative(text)) {
+      return { reply: 'No problem - I won\u2019t save it.', pending: null, aiUsed: aiUp };
+    }
+    // Otherwise treat it as a correction and re-confirm.
+    const { slots, skipped } = await extractSlots(text, history, aiUp);
+    const merged = mergeSlots(pending.slots, slots);
+    if (Object.keys(slots).length === 0 && skipped.length === 0) {
+      return {
+        reply: `${summarySentence(pending.slots)}. Should I save this job?`,
+        pending,
+        aiUsed: aiUp,
+      };
+    }
+    return {
+      reply: `${summarySentence(merged)}. Should I save this job?`,
+      pending: { ...pending, slots: merged },
+      aiUsed: aiUp,
+    };
+  }
+
+  // Collect stage: merge new information, then ask the next missing field.
+  const { slots, skipped } = await extractSlots(text, history, aiUp);
+  const merged = mergeSlots(pending.slots, slots);
+  const asked = [...pending.asked];
+  for (const field of skipped) {
+    const normalized = field === 'salary' ? 'salary' : field;
+    if (!asked.includes(normalized)) asked.push(normalized);
+  }
+
+  if (!merged.title || !merged.company) {
+    return {
+      reply:
+        merged.title && !merged.company
+          ? 'Which company is this role at?'
+          : !merged.title && merged.company
+            ? `What is the job title at ${merged.company}?`
+            : 'Sure. What is the job title and company name?',
+      pending: { ...pending, slots: merged, asked },
+      aiUsed: aiUp,
+    };
+  }
+
+  const nextSlot = OPTIONAL_SLOTS.find((slot) => !asked.includes(slot));
+  if (nextSlot) {
+    asked.push(nextSlot);
+    const question =
+      nextSlot === 'location'
+        ? 'What is the job location?'
+        : nextSlot === 'applicationUrl'
+          ? 'Do you have a job application link?'
+          : 'What is the salary, if known?';
+    return {
+      reply: question,
+      pending: { ...pending, slots: merged, asked },
+      aiUsed: aiUp,
+    };
+  }
+
+  return {
+    reply: `${summarySentence(merged)}. Should I save this job?`,
+    pending: { type: 'add_job', stage: 'confirm', slots: merged, asked },
+    aiUsed: aiUp,
+  };
+}
+
+async function resolveJobForCommand(hint: string) {
+  const jobs = await findJobsByHint(hint);
+  return jobs;
+}
+
+async function startIntent(text: string, history: ChatMessage[], aiUp: boolean): Promise<AssistantReply> {
+  let intent = 'smalltalk';
+  let args: Record<string, unknown> = {};
+
+  // Fast path: the "add job" phrasing is unambiguous - skip the model round
+  // trip so the conversation starts instantly even on slow CPU inference.
+  const quick = fallbackClassify(text);
+  const quickAddJob = quick.intent === 'add_job' && /\b(add|create|save|new)\b/i.test(text);
+
+  if (quickAddJob) {
+    intent = 'add_job';
+    args = quick.args;
+  } else if (aiUp) {
+    const raw = await chatJson(INTENT_SYSTEM, [...history.slice(-6), { role: 'user', content: text }]);
+    if (raw && typeof raw.intent === 'string') {
+      intent = raw.intent;
+      args = (raw.args && typeof raw.args === 'object' ? raw.args : {}) as Record<string, unknown>;
+    } else {
+      intent = quick.intent;
+      args = quick.args;
+    }
+  } else {
+    intent = quick.intent;
+    args = quick.args;
+  }
+
+  switch (intent) {
+    case 'add_job': {
+      const initial = extractJobSlotsFromText(text);
+      const pending: Extract<PendingState, { type: 'add_job' }> = {
+        type: 'add_job',
+        stage: 'collect',
+        slots: initial,
+        asked: [],
+      };
+      return continueAddJob(pending, text, history, aiUp);
+    }
+    case 'list_jobs': {
+      const status = typeof args.status === 'string' && (JOB_STATUSES as readonly string[]).includes(args.status) ? (args.status as JobStatus) : undefined;
+      const search = typeof args.search === 'string' ? args.search : undefined;
+      const result = await executeTool('list_jobs', { status, search, limit: 10 });
+      const jobs = (result.data as ReturnType<typeof toJobSummary>[]) || [];
+      if (jobs.length === 0) {
+        return { reply: 'You have no matching jobs yet. Say "add job" and I\u2019ll create one.', pending: null, aiUsed: aiUp };
+      }
+      return {
+        reply: `Here ${jobs.length === 1 ? 'is' : 'are'} your ${jobs.length === 1 ? 'job' : 'jobs'}: ${describeJobList(jobs)}.`,
+        pending: null,
+        jobs,
+        aiUsed: aiUp,
+      };
+    }
+    case 'pending_followups': {
+      const result = await executeTool('get_pending_followups', { limit: 10 });
+      const jobs = (result.data as ReturnType<typeof toJobSummary>[]) || [];
+      return {
+        reply:
+          jobs.length === 0
+            ? 'No follow-ups are due right now.'
+            : `You have ${jobs.length} follow-up${jobs.length === 1 ? '' : 's'} due: ${describeJobList(jobs)}.`,
+        pending: null,
+        jobs,
+        aiUsed: aiUp,
+      };
+    }
+    case 'statistics': {
+      const s = await getStatistics();
+      return {
+        reply: `You have ${s.total} jobs: ${s.saved} saved, ${s.applied} applied, ${s.interview} interview${s.interview === 1 ? '' : 's'}, ${s.offer} offer${s.offer === 1 ? '' : 's'}, ${s.rejected} rejected, and ${s.pendingFollowUps} follow-up${s.pendingFollowUps === 1 ? '' : 's'} due.`,
+        pending: null,
+        aiUsed: aiUp,
+      };
+    }
+    case 'applied_count': {
+      const s = await getStatistics();
+      return {
+        reply: `You have applied to ${s.applied} job${s.applied === 1 ? '' : 's'} so far${s.interview ? `, with ${s.interview} interview invitation${s.interview === 1 ? '' : 's'}` : ''}.`,
+        pending: null,
+        aiUsed: aiUp,
+      };
+    }
+    case 'find_pending': {
+      const result = await executeTool('list_jobs', { status: 'applied', limit: 10 });
+      const jobs = (result.data as ReturnType<typeof toJobSummary>[]) || [];
+      return {
+        reply:
+          jobs.length === 0
+            ? 'No applications are pending right now.'
+            : `${jobs.length} application${jobs.length === 1 ? ' is' : 's are'} pending: ${describeJobList(jobs)}.`,
+        pending: null,
+        jobs,
+        aiUsed: aiUp,
+      };
+    }
+    case 'update_status': {
+      const hint = String(args.companyOrTitle || args.company || args.title || '').trim();
+      const statusRaw = String(args.status || '').toLowerCase();
+      if (!(JOB_STATUSES as readonly string[]).includes(statusRaw)) {
+        return { reply: 'Which status should I set - saved, applied, interview, offer, rejected or withdrawn?', pending: null, aiUsed: aiUp };
+      }
+      const matches = await resolveJobForCommand(hint);
+      if (matches.length === 0) {
+        return { reply: `I couldn't find a job matching "${hint}". Say "show my jobs" to see what's stored.`, pending: null, aiUsed: aiUp };
+      }
+      if (matches.length > 1) {
+        return {
+          reply: `I found ${matches.length} matches: ${matches.map((m) => `${m.title} at ${m.company}`).join('; ')}. Which company did you mean?`,
+          pending: null,
+          aiUsed: aiUp,
+        };
+      }
+      const job = matches[0];
+      const result = await executeTool('update_job', { id: job.id, status: statusRaw });
+      return {
+        reply: result.ok
+          ? `Updated ${job.title} at ${job.company} to ${statusRaw}.`
+          : `I couldn't update it: ${result.error}.`,
+        pending: null,
+        refreshJobs: result.ok,
+        aiUsed: aiUp,
+      };
+    }
+    case 'delete_job': {
+      const hint = String(args.companyOrTitle || args.company || args.title || '').trim();
+      const matches = await resolveJobForCommand(hint);
+      if (matches.length === 0) {
+        return { reply: `I couldn't find a job matching "${hint}".`, pending: null, aiUsed: aiUp };
+      }
+      if (matches.length > 1) {
+        return {
+          reply: `I found ${matches.length} matches: ${matches.map((m) => `${m.title} at ${m.company}`).join('; ')}. Which one should I delete?`,
+          pending: null,
+          aiUsed: aiUp,
+        };
+      }
+      const job = matches[0];
+      return {
+        reply: `You want me to delete ${job.title} at ${job.company}. This can't be undone - confirm?`,
+        pending: { type: 'delete_job', jobId: job.id, title: job.title, company: job.company },
+        aiUsed: aiUp,
+      };
+    }
+    default: {
+      return {
+        reply:
+          'I can add jobs, list them, update statuses, show follow-ups and statistics. Try "add job" or "show my jobs".',
+        pending: null,
+        aiUsed: aiUp,
+      };
+    }
+  }
+}
+
+export async function handleAssistantMessage({
+  messages,
+  pending,
+}: {
+  messages: ChatMessage[];
+  pending: PendingState;
+}): Promise<AssistantReply> {
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+  const text = lastUser?.content?.trim() || '';
+  const history: ChatMessage[] = messages.slice(-8);
+  const aiUp = await isOllamaAvailable();
+
+  if (pending?.type === 'add_job') {
+    return continueAddJob(pending, text, history, aiUp);
+  }
+
+  if (pending?.type === 'delete_job') {
+    if (isAffirmative(text)) {
+      const result = await executeTool('delete_job', { id: pending.jobId });
+      return {
+        reply: result.ok ? `Deleted ${pending.title} at ${pending.company}.` : `I couldn't delete it: ${result.error}.`,
+        pending: null,
+        refreshJobs: result.ok,
+        aiUsed: aiUp,
+      };
+    }
+    if (isNegative(text)) {
+      return { reply: 'Okay, I left it untouched.', pending: null, aiUsed: aiUp };
+    }
+    return { reply: 'Should I delete it? Please confirm with yes or no.', pending, aiUsed: aiUp };
+  }
+
+  return startIntent(text, history, aiUp);
+}
