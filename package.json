@@ -10,6 +10,7 @@
     "db:push": "prisma db push",
     "db:studio": "prisma studio",
     "postinstall": "prisma generate",
+    "pretest:e2e": "node -e \"require('fs').rmSync('.next',{recursive:true,force:true})\"",
     "test:e2e": "playwright test"
   },
   "dependencies": {

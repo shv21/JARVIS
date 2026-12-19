@@ -1,9 +1,9 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Loader2, Mic, MicOff, Send, Square, Volume2, VolumeX } from 'lucide-react';
+import { CheckCircle2, CircleDashed, Loader2, Mic, MicOff, Repeat, Send, Square, Volume2, VolumeX, XCircle } from 'lucide-react';
 import { useSpeechRecognition, useSpeechSynthesis } from '@/hooks/useSpeech';
-import type { ChatMessage } from '@/lib/types';
+import type { AgentStep, ChatMessage } from '@/lib/types';
 
 type Props = {
   onJobsChanged: () => void;
@@ -14,15 +14,39 @@ let messageId = 0;
 const nextId = () => `m${Date.now()}-${messageId++}`;
 
 const GREETING =
-  "Online. I'm JARVIS, your job assistant. Say \"add job\" to save a new role, or ask things like \"show my jobs\", \"how many jobs have I applied for?\" or \"show my statistics\".";
+  "Online. I'm JARVIS - I can manage your jobs, search the web, browse sites, run code and work with files in my workspace. Try \"add job\", \"search for AI jobs in Pune\" or \"create a portfolio website\".";
+
+function StepTimeline({ steps }: { steps: AgentStep[] }) {
+  return (
+    <ul className="mt-2 space-y-1" aria-label="Task steps">
+      {steps.map((step) => (
+        <li key={`${step.index}-${step.tool}`} className="flex items-start gap-1.5 text-[11px] leading-relaxed">
+          {step.ok ? (
+            <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-emerald-400" aria-hidden="true" />
+          ) : (
+            <XCircle className="mt-0.5 h-3 w-3 shrink-0 text-red-400" aria-hidden="true" />
+          )}
+          <span className="min-w-0">
+            <span className="font-mono text-[10px] uppercase tracking-wide text-slate-500">{step.tool}</span>{' '}
+            <span className={step.ok ? 'text-slate-300' : 'text-red-300'}>{step.description}</span>
+            {!step.ok && step.output && (
+              <span className="mt-0.5 block break-words text-[10px] text-red-400/80">{step.output.slice(0, 200)}</span>
+            )}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>([
     { id: nextId(), role: 'assistant', content: GREETING },
   ]);
-  const [pending, setPending] = useState<unknown>(null);
+  const [pending, setPending] = useState<Record<string, unknown> | null>(null);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [continuous, setContinuous] = useState(false);
   const [requestError, setRequestError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const { speak, stop: stopSpeaking, speaking, enabled: ttsEnabled, setEnabled: setTtsEnabled } =
@@ -50,8 +74,12 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
       if (!res.ok) {
         throw new Error(data?.error?.message || `Assistant request failed (HTTP ${res.status}).`);
       }
-      setPending(data.pending ?? null);
-      setMessages((prev) => [...prev, { id: nextId(), role: 'assistant', content: String(data.reply || '') }]);
+      setPending((data.pending as Record<string, unknown> | null) ?? null);
+      const steps: AgentStep[] | undefined = Array.isArray(data.steps) ? data.steps : undefined;
+      setMessages((prev) => [
+        ...prev,
+        { id: nextId(), role: 'assistant', content: String(data.reply || ''), steps },
+      ]);
       speak(String(data.reply || ''));
       if (data.refreshJobs) onJobsChanged();
     } catch (err) {
@@ -63,9 +91,28 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
 
   const speech = useSpeechRecognition({ onFinal: (text) => send(text) });
 
+  // Continuous conversation: listen again after JARVIS finishes speaking.
+  useEffect(() => {
+    if (!continuous) return;
+    if (speech.listening || speaking || sending) return;
+    if (speech.error) return;
+    speech.start();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [continuous, speech.listening, speaking, sending, speech.error]);
+
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
   }, [messages, sending]);
+
+  const toggleMic = () => {
+    if (speech.listening) {
+      speech.stop();
+      return;
+    }
+    // Voice interruption: starting to listen cuts off JARVIS' speech.
+    if (speaking) stopSpeaking();
+    speech.start();
+  };
 
   return (
     <section
@@ -118,9 +165,10 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
               <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-neon-500/20 to-arc-600/20 font-display text-[10px] font-bold text-neon-400 ring-1 ring-neon-500/30">
                 J
               </span>
-              <p className="max-w-[85%] rounded-xl rounded-tl-sm border border-white/5 bg-white/[0.04] px-3 py-2 text-[13px] leading-relaxed text-slate-200">
-                {message.content}
-              </p>
+              <div className="max-w-[85%] rounded-xl rounded-tl-sm border border-white/5 bg-white/[0.04] px-3 py-2">
+                <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-slate-200">{message.content}</p>
+                {message.steps && message.steps.length > 0 && <StepTimeline steps={message.steps} />}
+              </div>
             </div>
           ) : (
             <div key={message.id} className="flex justify-end">
@@ -160,6 +208,23 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
         )}
       </div>
 
+      {/* Approval gate */}
+      {pending?.type === 'approve_action' && (
+        <div className="border-t border-amber-500/20 bg-amber-500/5 px-4 py-2.5">
+          <p className="text-[11px] leading-relaxed text-amber-200">
+            <strong>Approval needed:</strong> <span className="font-mono">{String(pending.tool)}</span> - {String(pending.description)}
+          </p>
+          <div className="mt-1.5 flex gap-2">
+            <button type="button" onClick={() => send('yes')} className="btn bg-amber-400 text-ink-950 hover:bg-amber-300">
+              Approve
+            </button>
+            <button type="button" onClick={() => send('no')} className="btn-ghost">
+              Reject
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Composer */}
       <form
         onSubmit={(e) => {
@@ -169,6 +234,19 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
         className="border-t border-white/5 p-3"
       >
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setContinuous((v) => !v)}
+            aria-pressed={continuous}
+            aria-label="Toggle continuous conversation"
+            title="Continuous conversation"
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition ${
+              continuous ? 'bg-neon-500/20 text-neon-400' : 'text-slate-500 hover:bg-white/5 hover:text-slate-300'
+            }`}
+          >
+            <Repeat className="h-3.5 w-3.5" />
+          </button>
+
           <div className="relative">
             {speech.listening && (
               <>
@@ -178,7 +256,7 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
             )}
             <button
               type="button"
-              onClick={() => (speech.listening ? speech.stop() : speech.start())}
+              onClick={toggleMic}
               disabled={!speech.supported}
               aria-label={speech.listening ? 'Stop listening' : 'Speak to JARVIS'}
               aria-pressed={speech.listening}
@@ -217,7 +295,7 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
           </button>
         </div>
         <p className="mt-2 text-center text-[10px] text-slate-600">
-          Voice uses your browser · replies spoken aloud · nothing leaves your machine except the model call
+          Voice uses your browser · replies spoken aloud · tools run only in my workspace
         </p>
       </form>
     </section>

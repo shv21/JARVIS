@@ -1,0 +1,434 @@
+import { z } from 'zod';
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { prisma } from '../db';
+import { executeTool as executeJobTool } from '../tools';
+import { ensureWorkspace, relativeToWorkspace, resolveInsideWorkspace, workspaceRoot } from './workspace';
+import { runCommand } from './shell';
+import {
+  browserClick,
+  browserExtract,
+  browserNavigate,
+  browserScreenshot,
+  clickLooksSensitive,
+} from './browser';
+import { webSearch } from './webSearch';
+import { deleteMemory, listMemories, saveMemory, searchMemories, type MemoryCategory } from './memory';
+
+/**
+ * Agent tool registry - the ONLY way the AI can touch the outside world.
+ * Every tool has a Zod input schema, a permission level and an implementation.
+ */
+
+export const agentToolArgs = {
+  web_search: z.object({ query: z.string().trim().min(1).max(300) }),
+  browser_navigate: z.object({ url: z.string().trim().min(3).max(2000) }),
+  browser_extract: z.object({ selector: z.string().trim().max(300).optional() }),
+  browser_click: z.object({ selector: z.string().trim().min(1).max(300) }),
+  browser_screenshot: z.object({}),
+  file_read: z.object({ path: z.string().trim().min(1).max(300) }),
+  file_write: z.object({ path: z.string().trim().min(1).max(300), content: z.string().max(200000) }),
+  file_list: z.object({ path: z.string().trim().max(300).optional() }),
+  folder_create: z.object({ path: z.string().trim().min(1).max(300) }),
+  file_rename: z.object({ from: z.string().trim().min(1).max(300), to: z.string().trim().min(1).max(300) }),
+  code_execute: z.object({
+    language: z.enum(['javascript', 'typescript', 'python', 'go', 'rust']),
+    code: z.string().min(1).max(50000),
+  }),
+  project_create: z.object({
+    name: z.string().trim().min(1).max(80),
+    template: z.enum(['portfolio', 'node-cli', 'static']),
+  }),
+  terminal_execute: z.object({ command: z.string().trim().min(1).max(500) }),
+  job_management: z.object({
+    action: z.enum(['add', 'list', 'update', 'delete', 'statistics', 'followups']),
+    args: z.record(z.unknown()).optional(),
+  }),
+  memory_save: z.object({
+    key: z.string().trim().min(1).max(100),
+    value: z.string().trim().min(1).max(2000),
+    category: z.enum(['preference', 'project', 'decision', 'context', 'general']).optional(),
+  }),
+  memory_search: z.object({ query: z.string().trim().max(100).optional() }),
+};
+
+export type AgentToolName = keyof typeof agentToolArgs;
+export type PermissionLevel = 'safe' | 'confirm';
+
+export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
+  web_search: 'Search the web and return titles, URLs and snippets. Args: query.',
+  browser_navigate: 'Open a URL in the agent browser. Args: url (full https URL).',
+  browser_extract: 'Read the visible text of the open page (or a CSS selector). Args: selector?.',
+  browser_click: 'Click an element by CSS selector on the open page. Args: selector.',
+  browser_screenshot: 'Capture a screenshot of the open page. Args: none.',
+  file_read: 'Read a text file from the workspace. Args: path (relative).',
+  file_write: 'Create or overwrite a file in the workspace. Args: path, content.',
+  file_list: 'List files in the workspace (or a subfolder). Args: path?.',
+  folder_create: 'Create a folder (recursively) in the workspace. Args: path.',
+  file_rename: 'Rename/move a file inside the workspace. Args: from, to.',
+  code_execute: 'Run a code snippet in the workspace and return its output. Args: language (javascript|typescript|python|go|rust), code.',
+  project_create: 'Scaffold a starter project. Args: name, template (portfolio|node-cli|static).',
+  terminal_execute: 'Run an allowlisted terminal command in the workspace (e.g. npm install, node script.js). Args: command.',
+  job_management: 'Manage tracked jobs. Args: action (add|list|update|delete|statistics|followups), args.',
+  memory_save: 'Remember a durable fact about the user or a project. Args: key, value, category?.',
+  memory_search: 'Look up remembered facts. Args: query?.',
+};
+
+export const AGENT_TOOL_CATALOG = (Object.keys(agentToolArgs) as AgentToolName[])
+  .map((name) => `- ${name}: ${TOOL_DESCRIPTIONS[name]}`)
+  .join('\n');
+
+export function permissionFor(name: AgentToolName, args: Record<string, unknown>): PermissionLevel {
+  if (name === 'terminal_execute' || name === 'code_execute') return 'confirm';
+  if (name === 'browser_click' && clickLooksSensitive(String(args.selector || ''))) return 'confirm';
+  if (name === 'job_management' && args.action === 'delete') return 'confirm';
+  return 'safe';
+}
+
+export type ToolExecution = { ok: boolean; output: string; data?: unknown };
+
+const PORTFOLIO_HTML = (name: string) => `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${name} - Portfolio</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <span class="logo">${name}</span>
+    <nav>
+      <a href="#about">About</a>
+      <a href="#projects">Projects</a>
+      <a href="#contact">Contact</a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero">
+      <h1>Hi, I'm ${name}</h1>
+      <p>Full-stack developer building thoughtful web experiences.</p>
+      <a class="cta" href="#contact">Get in touch</a>
+    </section>
+    <section id="about">
+      <h2>About</h2>
+      <p>Short intro about you, your stack and what you love building.</p>
+    </section>
+    <section id="projects">
+      <h2>Projects</h2>
+      <div class="grid">
+        <article class="card"><h3>Project One</h3><p>What it does and the stack used.</p><a href="#">View</a></article>
+        <article class="card"><h3>Project Two</h3><p>What it does and the stack used.</p><a href="#">View</a></article>
+        <article class="card"><h3>Project Three</h3><p>What it does and the stack used.</p><a href="#">View</a></article>
+      </div>
+    </section>
+    <section id="contact">
+      <h2>Contact</h2>
+      <p>Email: you@example.com</p>
+    </section>
+  </main>
+  <footer><p>© <span id="year"></span> ${name}</p></footer>
+  <script src="script.js"></script>
+</body>
+</html>
+`;
+
+const PORTFOLIO_CSS = `:root { --bg: #0b1120; --panel: #111a2e; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
+.nav { display: flex; justify-content: space-between; align-items: center; padding: 18px 24px; position: sticky; top: 0; background: rgba(11,17,32,0.85); backdrop-filter: blur(8px); }
+.logo { font-weight: 700; color: var(--accent); }
+.nav a { color: var(--muted); margin-left: 18px; text-decoration: none; }
+.nav a:hover { color: var(--text); }
+main { max-width: 960px; margin: 0 auto; padding: 0 24px; }
+.hero { padding: 80px 0 60px; }
+.hero h1 { font-size: clamp(2rem, 5vw, 3.2rem); margin: 0 0 12px; }
+.hero p { color: var(--muted); max-width: 520px; }
+.cta { display: inline-block; margin-top: 20px; padding: 10px 22px; border-radius: 999px; background: var(--accent); color: #082f49; font-weight: 600; text-decoration: none; }
+section { padding: 40px 0; }
+h2 { font-size: 1.5rem; margin-bottom: 16px; }
+.grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.card { background: var(--panel); border: 1px solid rgba(148,163,184,0.15); border-radius: 14px; padding: 18px; }
+.card h3 { margin: 0 0 6px; }
+.card p { color: var(--muted); margin: 0 0 12px; font-size: 0.92rem; }
+.card a { color: var(--accent); text-decoration: none; font-size: 0.9rem; }
+footer { text-align: center; color: var(--muted); padding: 30px; font-size: 0.85rem; }
+`;
+
+const PORTFOLIO_JS = `document.getElementById("year").textContent = new Date().getFullYear();
+
+for (const link of document.querySelectorAll('a[href^="#"]')) {
+  link.addEventListener("click", (event) => {
+    const target = document.querySelector(link.getAttribute("href"));
+    if (!target) return;
+    event.preventDefault();
+    target.scrollIntoView({ behavior: "smooth" });
+  });
+}
+`;
+
+function sanitizeProjectName(name: string): string {
+  return String(name || 'project')
+    .toLowerCase()
+    .replace(/[^a-z0-9-_ ]/g, '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .slice(0, 60) || 'project';
+}
+
+async function executeCode(language: string, code: string): Promise<ToolExecution> {
+  const root = await ensureWorkspace();
+  const tmpDir = path.join(root, '.jarvis', 'tmp');
+  await fs.mkdir(tmpDir, { recursive: true });
+  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const specs: Record<string, { ext: string; run: (rel: string) => string | null }> = {
+    javascript: { ext: 'js', run: (rel) => `node ${rel}` },
+    typescript: { ext: 'ts', run: (rel) => `node ${rel}` },
+    python: { ext: 'py', run: (rel) => `python ${rel}` },
+    go: { ext: 'go', run: (rel) => `go run ${rel}` },
+    rust: { ext: 'rs', run: () => null },
+  };
+  const spec = specs[language];
+  const rel = `.jarvis/tmp/snippet-${stamp}.${spec.ext}`;
+  const abs = path.join(root, rel.split('/').join(path.sep));
+  await fs.writeFile(abs, code, 'utf8');
+
+  if (language === 'rust') {
+    const compile = await runCommand(`rustc ${rel} -o .jarvis/tmp/rust-${stamp}.exe`, { timeoutMs: 120000 });
+    if (!compile.ok) {
+      return { ok: false, output: `Compilation failed:\n${compile.stderr || compile.stdout}` };
+    }
+    const exe = path.join(tmpDir, `rust-${stamp}.exe`);
+    const run = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      let stdout = '';
+      let stderr = '';
+      const child = spawn(exe, [], { cwd: root, shell: false, windowsHide: true });
+      const timer = setTimeout(() => child.kill('SIGKILL'), 30000);
+      child.stdout.on('data', (c: Buffer) => (stdout += c.toString()));
+      child.stderr.on('data', (c: Buffer) => (stderr += c.toString()));
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        resolve({ code: null, stdout, stderr: stderr + err.message });
+      });
+    });
+    return {
+      ok: run.code === 0,
+      output: `[rustc compiled OK, exit ${run.code}]\n${run.stdout}${run.stderr ? '\n[stderr]\n' + run.stderr : ''}`,
+    };
+  }
+
+  const command = spec.run(rel) as string;
+  const result = await runCommand(command, { timeoutMs: 60000 });
+  return {
+    ok: result.ok,
+    output: `$ ${command}\n${result.stdout}${result.stderr ? `\n[stderr]\n${result.stderr}` : ''}\n[exit ${result.exitCode}${result.timedOut ? ', timed out' : ''}]`,
+  };
+}
+
+async function createProject(name: string, template: string): Promise<ToolExecution> {
+  const slug = sanitizeProjectName(name);
+  const dir = resolveInsideWorkspace(slug);
+  await fs.mkdir(dir, { recursive: true });
+  const written: string[] = [];
+
+  if (template === 'portfolio') {
+    await fs.writeFile(path.join(dir, 'index.html'), PORTFOLIO_HTML(slug), 'utf8');
+    await fs.writeFile(path.join(dir, 'styles.css'), PORTFOLIO_CSS, 'utf8');
+    await fs.writeFile(path.join(dir, 'script.js'), PORTFOLIO_JS, 'utf8');
+    written.push('index.html', 'styles.css', 'script.js');
+  } else if (template === 'static') {
+    await fs.writeFile(path.join(dir, 'index.html'), `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1" />\n  <title>${slug}</title>\n  <link rel="stylesheet" href="styles.css" />\n</head>\n<body>\n  <h1>${slug}</h1>\n  <p>Edit index.html to get started.</p>\n</body>\n</html>\n`, 'utf8');
+    await fs.writeFile(path.join(dir, 'styles.css'), 'body { font-family: system-ui, sans-serif; margin: 40px auto; max-width: 720px; }\n', 'utf8');
+    written.push('index.html', 'styles.css');
+  } else {
+    await fs.writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: slug, version: '0.1.0', private: true, type: 'module', scripts: { start: 'node index.js' } }, null, 2), 'utf8');
+    await fs.writeFile(path.join(dir, 'index.js'), `console.log("Hello from ${slug}!");\n`, 'utf8');
+    await fs.writeFile(path.join(dir, 'README.md'), `# ${slug}\n\nRun with:\n\n\`\`\`bash\nnode index.js\n\`\`\`\n`, 'utf8');
+    written.push('package.json', 'index.js', 'README.md');
+  }
+
+  return { ok: true, output: `Project created at ${slug}/ (${written.join(', ')}).`, data: { path: slug, files: written } };
+}
+
+const JOB_ACTION_MAP: Record<string, string> = {
+  add: 'add_job',
+  list: 'list_jobs',
+  update: 'update_job',
+  delete: 'delete_job',
+  statistics: 'get_job_statistics',
+  followups: 'get_pending_followups',
+};
+
+async function executeAgentToolImpl(name: AgentToolName, args: Record<string, unknown>): Promise<ToolExecution> {
+  switch (name) {
+    case 'web_search': {
+      const res = await webSearch(String(args.query));
+      if (res.results.length === 0) throw new Error(res.error || 'No search results.');
+      return {
+        ok: true,
+        output: res.results.map((r, i) => `${i + 1}. ${r.title} - ${r.url}${r.snippet ? `\n   ${r.snippet}` : ''}`).join('\n'),
+        data: res.results,
+      };
+    }
+    case 'browser_navigate': {
+      const res = await browserNavigate(String(args.url));
+      return { ok: true, output: `Opened ${res.url}${res.title ? ` ("${res.title}")` : ''} [HTTP ${res.status}]`, data: res };
+    }
+    case 'browser_extract': {
+      const res = await browserExtract(args.selector ? String(args.selector) : undefined);
+      return { ok: true, output: `${res.title ? res.title + ' - ' : ''}${res.url}\n\n${res.text}${res.truncated ? '\n\n[truncated]' : ''}`, data: res };
+    }
+    case 'browser_click': {
+      const res = await browserClick(String(args.selector));
+      return { ok: true, output: `Clicked "${args.selector}". Now at ${res.url}${res.title ? ` ("${res.title}")` : ''}`, data: res };
+    }
+    case 'browser_screenshot': {
+      const res = await browserScreenshot();
+      return { ok: true, output: `Screenshot saved: ${res.path}`, data: res };
+    }
+    case 'file_read': {
+      const abs = resolveInsideWorkspace(String(args.path));
+      const content = await fs.readFile(abs, 'utf8');
+      return { ok: true, output: content.slice(0, 20000), data: { path: relativeToWorkspace(abs), chars: content.length } };
+    }
+    case 'file_write': {
+      const abs = resolveInsideWorkspace(String(args.path));
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await fs.writeFile(abs, String(args.content), 'utf8');
+      return { ok: true, output: `Wrote ${String(args.content).length} characters to ${relativeToWorkspace(abs)}.`, data: { path: relativeToWorkspace(abs) } };
+    }
+    case 'file_list': {
+      const abs = args.path ? resolveInsideWorkspace(String(args.path)) : await ensureWorkspace();
+      const entries = await fs.readdir(abs, { withFileTypes: true });
+      const rows = entries.slice(0, 200).map((e) => `${e.isDirectory() ? '[dir] ' : '      '}${e.name}`);
+      return {
+        ok: true,
+        output: `${relativeToWorkspace(abs)}/\n${rows.join('\n') || '(empty)'}`,
+        data: entries.map((e) => ({ name: e.name, dir: e.isDirectory() })),
+      };
+    }
+    case 'folder_create': {
+      const abs = resolveInsideWorkspace(String(args.path));
+      await fs.mkdir(abs, { recursive: true });
+      return { ok: true, output: `Folder ready: ${relativeToWorkspace(abs)}/`, data: { path: relativeToWorkspace(abs) } };
+    }
+    case 'file_rename': {
+      const absFrom = resolveInsideWorkspace(String(args.from));
+      const absTo = resolveInsideWorkspace(String(args.to));
+      await fs.rename(absFrom, absTo);
+      return { ok: true, output: `Renamed ${relativeToWorkspace(absFrom)} -> ${relativeToWorkspace(absTo)}` };
+    }
+    case 'code_execute': {
+      return executeCode(String(args.language), String(args.code));
+    }
+    case 'project_create': {
+      return createProject(String(args.name), String(args.template));
+    }
+    case 'terminal_execute': {
+      const result = await runCommand(String(args.command));
+      return {
+        ok: result.ok,
+        output: `$ ${args.command}\n${result.stdout}${result.stderr ? `\n[stderr]\n${result.stderr}` : ''}\n[exit ${result.exitCode}${result.timedOut ? ', timed out' : ''}]`,
+        data: { exitCode: result.exitCode },
+      };
+    }
+    case 'job_management': {
+      const action = String(args.action);
+      const toolName = JOB_ACTION_MAP[action];
+      const result = await executeJobTool(toolName, args.args || {});
+      if (!result.ok) throw new Error(result.error || 'Job operation failed.');
+      const data = result.data;
+      let output: string;
+      if (Array.isArray(data)) {
+        output = data.length
+          ? data.map((j: { title?: string; company?: string; status?: string }) => `- ${j.title || ''} at ${j.company || ''} (${j.status || ''})`).join('\n')
+          : 'No matching jobs.';
+      } else {
+        output = JSON.stringify(data, null, 2).slice(0, 4000);
+      }
+      return { ok: true, output, data };
+    }
+    case 'memory_save': {
+      const memory = await saveMemory({
+        key: String(args.key),
+        value: String(args.value),
+        category: (args.category as MemoryCategory) || 'general',
+      });
+      return { ok: true, output: `Remembered "${memory.key}".`, data: memory };
+    }
+    case 'memory_search': {
+      const list = await searchMemories(args.query ? String(args.query) : '');
+      return {
+        ok: true,
+        output: list.length ? list.map((m) => `- ${m.key}: ${m.value}`).join('\n') : 'No memories found.',
+        data: list,
+      };
+    }
+    default:
+      throw new Error(`Tool "${name}" is not implemented.`);
+  }
+}
+
+export type AgentToolContext = { approved?: boolean };
+
+export type ToolOutcome =
+  | { ok: true; output: string; data?: unknown }
+  | { ok: false; output: string; needsApproval?: { description: string } };
+
+export async function executeAgentTool(name: string, rawArgs: unknown, ctx: AgentToolContext = {}): Promise<ToolOutcome> {
+  if (!(name in agentToolArgs)) {
+    return { ok: false, output: `Unknown tool "${name}".` };
+  }
+  const toolName = name as AgentToolName;
+  const parsed = agentToolArgs[toolName].safeParse(rawArgs ?? {});
+  if (!parsed.success) {
+    return { ok: false, output: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') };
+  }
+  const args = parsed.data as Record<string, unknown>;
+
+  const permission = permissionFor(toolName, args);
+  if (permission === 'confirm' && !ctx.approved) {
+    const argsPreview = JSON.stringify(args).slice(0, 160);
+    return { ok: false, output: 'Waiting for approval.', needsApproval: { description: `${toolName}(${argsPreview})` } };
+  }
+
+  const startedAt = Date.now();
+  try {
+    const result = await executeAgentToolImpl(toolName, args);
+    await prisma.actionLog
+      .create({
+        data: {
+          tool: toolName,
+          argsSummary: JSON.stringify(args).slice(0, 300),
+          status: result.ok ? 'ok' : 'error',
+          outputSummary: String(result.output).slice(0, 300),
+          durationMs: Date.now() - startedAt,
+        },
+      })
+      .catch(() => {});
+    return result;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Tool execution failed.';
+    await prisma.actionLog
+      .create({
+        data: {
+          tool: toolName,
+          argsSummary: JSON.stringify(args).slice(0, 300),
+          status: 'error',
+          outputSummary: message.slice(0, 300),
+          durationMs: Date.now() - startedAt,
+        },
+      })
+      .catch(() => {});
+    return { ok: false, output: message };
+  }
+}
+
+export { listMemories, deleteMemory };
+export { workspaceRoot };

@@ -27,11 +27,28 @@ export type StatsDTO = {
   pendingFollowUps: number;
 };
 
+export type AgentStep = {
+  index: number;
+  tool: string;
+  description: string;
+  ok: boolean;
+  output: string;
+  durationMs: number;
+};
+
 export type ChatMessage = {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  steps?: AgentStep[];
 };
+
+export type PendingApproval = {
+  type: 'approve_action';
+  tool: string;
+  description: string;
+  index: number;
+} | null;
 
 export const STATUS_META: Record<string, { label: string; className: string }> = {
   saved: { label: 'Saved', className: 'border-slate-500/30 bg-slate-500/10 text-slate-300' },

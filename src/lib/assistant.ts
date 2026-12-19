@@ -8,6 +8,8 @@ import {
 } from './fallbackParser';
 import { executeTool, findJobsByHint, getStatistics, toJobSummary } from './tools';
 import { JOB_STATUSES, type JobStatus } from './schemas';
+import { chatAnswer, createPlan, type Plan } from './agent/planner';
+import { runPlan, type PlanRun, type StepResult } from './agent/runtime';
 
 /**
  * Conversation orchestrator for JARVIS.
@@ -37,6 +39,14 @@ export type PendingState =
       asked: string[];
     }
   | { type: 'delete_job'; jobId: string; title: string; company: string }
+  | {
+      type: 'approve_action';
+      plan: Plan;
+      results: StepResult[];
+      index: number;
+      tool: string;
+      description: string;
+    }
   | null;
 
 export type AssistantReply = {
@@ -44,6 +54,7 @@ export type AssistantReply = {
   pending: PendingState;
   refreshJobs?: boolean;
   jobs?: ReturnType<typeof toJobSummary>[];
+  steps?: StepResult[];
   aiUsed: boolean;
 };
 
@@ -388,14 +399,42 @@ async function startIntent(text: string, history: ChatMessage[], aiUp: boolean):
       };
     }
     default: {
+      // Universal agent: plan and execute with tools when the request isn't job-specific.
+      const plan = await createPlan(text, history, aiUp);
+      if (plan.steps.length > 0) {
+        const run = await runPlan(plan);
+        return planRunToReply(plan, run, aiUp);
+      }
+      const answer = await chatAnswer(text, history, aiUp);
       return {
         reply:
-          'I can add jobs, list them, update statuses, show follow-ups and statistics. Try "add job" or "show my jobs".',
+          answer ||
+          'I can manage jobs, search the web, browse sites, run code in my workspace and create projects. Try "search for backend jobs in Pune" or "create a folder called notes".',
         pending: null,
         aiUsed: aiUp,
       };
     }
   }
+}
+
+function planRunToReply(plan: Plan, run: PlanRun, aiUp: boolean): AssistantReply {
+  const refreshJobs = run.results.some((r) => r.tool === 'job_management' && r.ok);
+  if (run.status === 'awaiting_approval' && run.pendingApproval) {
+    return {
+      reply: `Before I run ${run.pendingApproval.tool}: ${run.pendingApproval.description}. Approve?`,
+      pending: {
+        type: 'approve_action',
+        plan,
+        results: run.results,
+        index: run.pendingApproval.index,
+        tool: run.pendingApproval.tool,
+        description: run.pendingApproval.description,
+      },
+      steps: run.results,
+      aiUsed: aiUp,
+    };
+  }
+  return { reply: run.report || 'Done.', pending: null, refreshJobs, steps: run.results, aiUsed: aiUp };
 }
 
 export async function handleAssistantMessage({
@@ -409,6 +448,25 @@ export async function handleAssistantMessage({
   const text = lastUser?.content?.trim() || '';
   const history: ChatMessage[] = messages.slice(-8);
   const aiUp = await isOllamaAvailable();
+
+  if (pending?.type === 'approve_action') {
+    if (isAffirmative(text)) {
+      const run = await runPlan(pending.plan, {
+        approvedIndex: pending.index,
+        existingResults: pending.results,
+      });
+      return planRunToReply(pending.plan, run, aiUp);
+    }
+    if (isNegative(text)) {
+      return {
+        reply: 'Okay, I stopped there. Nothing else was executed.',
+        pending: null,
+        steps: pending.results,
+        aiUsed: aiUp,
+      };
+    }
+    return { reply: `Should I go ahead with: ${pending.description}?`, pending, aiUsed: aiUp };
+  }
 
   if (pending?.type === 'add_job') {
     return continueAddJob(pending, text, history, aiUp);

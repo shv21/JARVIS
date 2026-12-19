@@ -7,6 +7,7 @@ import { StatCards } from '@/components/StatCards';
 import { JobList } from '@/components/JobList';
 import { JobDialog } from '@/components/JobDialog';
 import { AssistantPanel } from '@/components/AssistantPanel';
+import { MemoryPanel } from '@/components/MemoryPanel';
 import type { JobDTO, StatsDTO } from '@/lib/types';
 
 type Section = 'dashboard' | 'assistant' | 'jobs';
@@ -117,6 +118,8 @@ export default function Page() {
                 setDialogOpen(true);
               }}
             />
+
+            <MemoryPanel />
           </div>
 
           <div className="order-1 xl:order-2">

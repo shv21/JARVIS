@@ -1,28 +1,43 @@
-# JARVIS - Personal AI Job Assistant
+# JARVIS - Universal Personal AI Agent
 
-A voice-enabled personal job assistant you can talk to. JARVIS understands natural
-language, runs a guided **"Add job"** conversation, manages your job applications, and
-answers questions about your search - all running locally on your machine.
+A voice-enabled personal AI agent that runs locally on your machine. It understands
+natural language, plans multi-step tasks, and executes them through a restricted tool
+registry: job management, web search, browser automation, workspace files, code
+execution, terminal commands and project scaffolding.
 
-> "Add job." → "Sure. What is the job title and company name?" → "Junior Backend Developer at Google."
-> → ... → "I have a Junior Backend Developer position at Google, Remote. Should I save this job?" → "yes" ✅
+JARVIS started as a job assistant - all of that still works (guided "Add job"
+conversation, dashboard, tracker) - and now handles general instructions too:
 
-## Features
+- "Find information about the latest AI models." → web search
+- "Open YouTube." → browser automation
+- "Create a folder called My Projects." → workspace file operation
+- "Create a portfolio website." → project scaffolding
+- "Run console.log(6 * 7)." → code execution (with approval)
+- "Explain how Docker works." → plain conversational answer
+- "Add job." → the guided job conversation, unchanged
 
-- **Voice conversation** - browser speech recognition (input) and speech synthesis (output),
-  with a text input as an always-available alternative.
-- **Guided Add-Job flow** - collects title, company, location, application link and salary
-  one question at a time, allows skipping, summarises, and saves **only after confirmation**.
-- **Job dashboard** - total/saved/applied/interview/offer/follow-up counters, search,
-  status filters, add/edit/delete, detail fields (salary, URL, dates, notes).
-- **Voice/text commands** - `show my jobs`, `show my pending follow-ups`,
-  `how many jobs have I applied for?`, `update my Google application to interview`,
-  `find jobs with pending applications`, `delete this job` (confirmation required),
-  `show my job statistics`.
-- **Local AI with graceful fallback** - intent/field extraction runs on Ollama when
-  available; deterministic rule-based parsing keeps every essential command working when it
-  is not.
-- **Persistent storage** - SQLite via Prisma, data survives restarts.
+## Architecture
+
+```text
+Browser (Next.js UI)                Agent runtime (Next.js server)
+┌─────────────────────────┐        ┌──────────────────────────────────────┐
+│ AssistantPanel (voice)  │  HTTP  │ /api/assistant                       │
+│  ├ mic / TTS            │ ─────▶ │   ├ conversation state machine       │
+│  ├ step timeline        │        │   ├ planner (LLM JSON or fallback)    │
+│  ├ approval gate        │        │   ├ runtime (retry, approvals, report)│
+│ MemoryPanel             │        │   └ tool registry (validated only)    │
+│ Job dashboard           │        │        ├ job_management → Prisma     │
+└─────────────────────────┘        │        ├ file_*  → workspace sandbox  │
+                                   │        ├ browser_* → Playwright      │
+                                   │        ├ web_search → Bing HTML      │
+                                   │        ├ code_execute / terminal     │
+                                   │        └ memory_* → Prisma           │
+                                   │ SQLite (Prisma) + Ollama (chat)       │
+                                   └──────────────────────────────────────┘
+```
+
+The model **never** touches the database or the OS directly: it can only choose a
+named tool with arguments that are validated by Zod before execution.
 
 ## Tech stack
 
@@ -32,10 +47,11 @@ answers questions about your search - all running locally on your machine.
 | Styling | Tailwind CSS |
 | Backend | Next.js route handlers |
 | Database | SQLite + Prisma ORM |
-| AI | Ollama (`qwen2.5-coder:7b` by default) with rule-based fallback |
+| AI | Ollama (`qwen2.5-coder:7b` by default) with deterministic fallback |
+| Browser automation | Playwright (headless Chromium) |
 | Speech | Web Speech API (recognition + synthesis) |
 | Validation | Zod |
-| E2E testing | Playwright |
+| E2E testing | Playwright Test |
 
 ## Prerequisites
 
@@ -52,6 +68,7 @@ npm install
 cp .env.example .env      # Windows: copy .env.example .env
 npx prisma generate
 npx prisma db push
+npx playwright install chromium   # only for E2E tests / browser automation
 ```
 
 `.env`:
@@ -60,46 +77,62 @@ npx prisma db push
 DATABASE_URL="file:./dev.db"
 OLLAMA_BASE_URL="http://127.0.0.1:11434"
 OLLAMA_MODEL="qwen2.5-coder:7b"
+# JARVIS_WORKSPACE="C:/Users/you/JARVIS-Workspace"   # optional override
 ```
 
 ## Running
 
 ```bash
-npm run dev
+npm run dev          # development - http://localhost:3000
+# or
+npm run build && npm start
 ```
 
-Open <http://localhost:3000>. Production build:
+> Do not run `npm run build` while `npm run dev` is running - both share `.next`.
 
-```bash
-npm run build
-npm start
-```
+## Tools
 
-## Configuring the local AI model
+| Tool | What it does | Permission |
+| --- | --- | --- |
+| `web_search` | Search the web (Bing results page, no API key) | safe |
+| `browser_navigate` | Open a URL in headless Chromium | safe |
+| `browser_extract` | Read page text (or a CSS selector) | safe |
+| `browser_click` | Click an element | confirm for submit/buy/pay/send-like clicks |
+| `browser_screenshot` | Save a screenshot into the workspace | safe |
+| `file_read` / `file_list` | Inspect workspace files | safe |
+| `file_write` / `folder_create` / `file_rename` | Modify workspace files | safe (sandboxed) |
+| `code_execute` | Run a JS/TS/Python/Go/Rust snippet | confirm |
+| `terminal_execute` | Allowlisted commands (node, npm, python, git read-only, ...) | confirm |
+| `project_create` | Scaffold `portfolio`, `static` or `node-cli` projects | safe |
+| `job_management` | add/list/update/delete/statistics/followups | confirm for delete |
+| `memory_save` / `memory_search` | Long-term memory | safe (secrets refused) |
 
-JARVIS talks to Ollama's HTTP API - any model works:
+All file operations are sandboxed to the JARVIS workspace
+(`%USERPROFILE%\JARVIS-Workspace` by default). Every tool execution is logged to the
+`ActionLog` table (`GET /api/agent/logs`).
 
-1. Pull a model: `ollama pull qwen2.5-coder:7b` (or a smaller general model such as
-   `llama3.2:3b` on low-RAM machines).
-2. Set `OLLAMA_MODEL` in `.env` to that model name and restart the dev server.
-3. Check status any time at `GET /api/health` (also shown live in the sidebar).
+## Security model
 
-If Ollama is not running, JARVIS automatically falls back to deterministic parsing -
-the app stays fully usable and the UI shows "Fallback mode".
-
-> Note: a 7B model on CPU can take tens of seconds per reply. JARVIS caps each model
-> call at 25 s and falls back to rules so it always answers.
+- **No shell**: commands are tokenized and spawned with `shell: false`; shell
+  metacharacters are rejected; only allowlisted binaries run.
+- **Path sandbox**: every file path is resolved and must stay inside the workspace.
+- **Approval gates**: code execution, terminal commands, sensitive clicks and
+  destructive job actions pause the plan until the user approves.
+- **Timeouts** on all commands, browser actions and model calls.
+- **Memory refuses secrets** (passwords, API keys, tokens, private keys, DB URLs).
+- **Action logs** for every tool call.
+- Web content is untrusted input and is clearly delimited when shown to the model.
 
 ## Using JARVIS
 
-1. Click the **microphone** button and speak (allow the mic when the browser asks),
-   or type in the command box.
-2. Say **"add job"** and follow the questions. Unknown details can be skipped.
-3. Confirm with **"yes"** - the job appears in the dashboard immediately.
-4. Manage jobs from the list (edit pencil) or ask JARVIS to update statuses.
+1. Click the microphone and speak (Chromium browsers), or type in the composer.
+2. For multi-step work JARVIS shows its plan and each step's result.
+3. When a step needs approval, a card appears - Approve or Reject.
+4. Jobs you add appear instantly in the dashboard; memories you save appear in the
+   memory panel and persist across chats.
 
-Voice input requires a Chromium-based browser (Chrome/Edge). In unsupported browsers
-the mic is disabled with a hint and typing works everywhere.
+Voice: continuous mode (repeat icon) keeps listening after replies; starting to
+listen interrupts JARVIS' speech; the speaker icon mutes replies.
 
 ## Tests
 
@@ -107,58 +140,51 @@ the mic is disabled with a hint and typing works everywhere.
 npm run test:e2e
 ```
 
-Playwright runs against a dedicated SQLite test database (`prisma/test.db`) on port
-3100 with the local model disabled, so the deterministic fallback drives the scripted
-conversations. Covered:
-
-- Add-job conversation end-to-end (assistant → confirmation → dashboard row)
-- Persistence after page reload
-- Listing jobs and statistics through the assistant
-- Dashboard dialog add/edit, and search filtering
+Runs Playwright against a dedicated SQLite test database on port 3100 with the local
+model disabled (deterministic fallback planner). Covered: the add-job conversation,
+persistence after reload, listing/statistics, dashboard add/edit/search, workspace
+folder creation, the code-execution approval gate, and memory save/delete/secret refusal.
 
 ## API
 
 | Method & path | Purpose |
 | --- | --- |
-| `GET/POST /api/jobs` | List (q, status, limit) / create jobs |
-| `GET/PATCH/DELETE /api/jobs/:id` | Read / update / delete one job |
+| `GET/POST /api/jobs`, `GET/PATCH/DELETE /api/jobs/:id` | Job CRUD |
 | `GET /api/stats` | Dashboard counters |
-| `POST /api/assistant` | Conversation turn: `{ messages, pending }` → `{ reply, pending, refreshJobs? }` |
+| `POST /api/assistant` | Conversation turn: `{ messages, pending }` → `{ reply, pending, steps?, refreshJobs? }` |
+| `GET/POST /api/memory`, `DELETE /api/memory/:id` | Long-term memory |
+| `GET /api/agent/logs` | Recent tool activity |
 | `GET /api/health` | DB + Ollama availability |
 
 ## Project structure
 
 ```text
 src/
-  app/                 # Next.js pages + API routes
-    api/               # jobs, stats, assistant, health
-  components/          # Sidebar, AssistantPanel, JobList, JobDialog, StatCards
-  hooks/useSpeech.ts   # Web Speech recognition + synthesis
+  app/                     # pages + API routes (jobs, stats, assistant, memory, agent logs, health)
+  components/              # Sidebar, AssistantPanel, MemoryPanel, JobList, JobDialog, StatCards
+  hooks/useSpeech.ts       # Web Speech recognition + synthesis
   lib/
-    assistant.ts       # conversation state machine + intent/slot extraction
-    tools.ts           # validated tool registry (add/list/update/delete/stats/follow-ups)
-    ollama.ts          # local model client (JSON mode, timeouts)
-    fallbackParser.ts  # deterministic intent + slot parsing
-    schemas.ts         # Zod validation
-    db.ts              # Prisma client
-prisma/schema.prisma   # SQLite Job model
-tests/                 # Playwright E2E
+    assistant.ts           # conversation state machine (job flows + universal agent)
+    tools.ts               # job tool registry
+    agent/
+      tools.ts             # agent tool registry (validated, permissioned)
+      runtime.ts           # multi-step execution, retry, approvals, report
+      planner.ts           # LLM planner + deterministic fallback router
+      workspace.ts         # sandboxed paths
+      shell.ts             # restricted command runner
+      browser.ts           # shared Playwright session
+      webSearch.ts         # Bing results parser
+      memory.ts            # memory with secret refusal
+prisma/schema.prisma        # Job, Memory, ActionLog
+tests/                     # Playwright E2E
 ```
-
-## Security & safety
-
-- All API input validated with Zod; the model never runs raw database queries -
-  it can only select named tools with validated arguments.
-- Destructive operations require explicit confirmation.
-- No shell execution from voice instructions.
-- Secrets stay in `.env` (gitignored); nothing is logged from the model prompts.
-- `window.confirm` guards manual deletes; the assistant asks before deleting.
 
 ## Known limitations
 
-- Speech recognition availability depends on the browser and network
-  (Chrome's Web Speech service); typing always works.
-- CPU inference with a 7B model is slow - replies may come from the fallback parser
-  after the 25 s cap. A GPU or a smaller model improves this.
-- Single-user app: there is no authentication layer.
-- Voice flows are tested manually; automated E2E covers the text pipeline.
+- Voice recognition depends on the browser (Chrome/Edge); typing always works.
+- 7B CPU inference is slow: JARVIS caps each model call (25 s) and falls back to the
+  deterministic planner/router, so tasks always progress.
+- `web_search` depends on Bing's public HTML; if it blocks, the tool reports it.
+- Browser automation is headless and shares one page per server process.
+- Rust snippets are compiled and executed; other languages run via their interpreters.
+- Single-user app: no authentication layer.

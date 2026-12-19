@@ -30,3 +30,25 @@ model Job {
   @@index([status])
   @@index([company])
 }
+
+model Memory {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     String
+  category  String   @default("general") // preference | project | decision | context | general
+  pinned    Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ActionLog {
+  id            String   @id @default(cuid())
+  tool          String
+  argsSummary   String?
+  status        String   // ok | error | denied | pending
+  outputSummary String?
+  durationMs    Int?
+  createdAt     DateTime @default(now())
+
+  @@index([createdAt])
+}
