@@ -17,6 +17,22 @@ function stripTags(value: string): string {
   return String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+/** Bing wraps result links in https://www.bing.com/ck/a?...&u=a1<base64url>. */
+function decodeBingRedirect(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (!/(^|\.)bing\.com$/i.test(parsed.hostname)) return url;
+    const raw = parsed.searchParams.get('u');
+    if (!raw) return url;
+    const b64 = raw.startsWith('a1') ? raw.slice(2) : raw;
+    const padded = b64.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(b64.length / 4) * 4, '=');
+    const decoded = Buffer.from(padded, 'base64').toString('utf8');
+    return /^https?:\/\//.test(decoded) ? decoded : url;
+  } catch {
+    return url;
+  }
+}
+
 /**
  * Web search via Bing's public results page (no API key required).
  * Returns an empty list with an error note when the engine blocks us.
@@ -40,7 +56,7 @@ export async function webSearch(query: string, limit = 5): Promise<{ results: Se
     for (const block of blocks) {
       const linkMatch = block.match(/<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
       if (!linkMatch) continue;
-      const url = decodeHtml(linkMatch[1]);
+      const url = decodeBingRedirect(decodeHtml(linkMatch[1]));
       const title = stripTags(decodeHtml(linkMatch[2]));
       const snippetMatch = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
       const snippet = snippetMatch ? stripTags(decodeHtml(snippetMatch[1])).slice(0, 240) : '';
