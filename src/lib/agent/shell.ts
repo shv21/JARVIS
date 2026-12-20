@@ -101,7 +101,7 @@ function resolveSpawn(bin: string, args: string[]): [string, string[]] {
 
 export async function runCommand(
   command: string,
-  { timeoutMs = 60000, maxOutput = 20000 }: { timeoutMs?: number; maxOutput?: number } = {}
+  { timeoutMs = 60000, maxOutput = 20000, cwdRel }: { timeoutMs?: number; maxOutput?: number; cwdRel?: string } = {}
 ): Promise<CommandResult> {
   const validation = validateCommand(command);
   if (!validation.ok) {
@@ -109,7 +109,8 @@ export async function runCommand(
   }
 
   await ensureWorkspace();
-  const cwd = workspaceRoot();
+  const cwd = cwdRel ? resolveInsideWorkspace(cwdRel) : workspaceRoot();
+  await fs.promises.mkdir(cwd, { recursive: true });
   const [exe, args] = resolveSpawn(validation.bin, validation.args);
 
   return new Promise<CommandResult>((resolve) => {

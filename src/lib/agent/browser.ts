@@ -8,7 +8,7 @@ import { ensureWorkspace } from './workspace';
  * dev-server hot reload does not leak browser processes.
  */
 
-type Session = { browser: Browser; page: Page };
+type Session = { browser: Browser; page: Page; consoleErrors: string[] };
 
 const globalForBrowser = globalThis as unknown as { __jarvisBrowserSession?: Promise<Session> };
 
@@ -18,10 +18,34 @@ async function getSession(): Promise<Session> {
       const browser = await chromium.launch({ headless: true });
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const page = await context.newPage();
-      return { browser, page };
+      const consoleErrors: string[] = [];
+      page.on('console', (msg) => {
+        if (msg.type() === 'error') consoleErrors.push(msg.text().slice(0, 300));
+        if (consoleErrors.length > 50) consoleErrors.shift();
+      });
+      page.on('pageerror', (err) => {
+        consoleErrors.push(`Page error: ${err.message}`.slice(0, 300));
+        if (consoleErrors.length > 50) consoleErrors.shift();
+      });
+      return { browser, page, consoleErrors };
     })();
   }
   return globalForBrowser.__jarvisBrowserSession;
+}
+
+export async function getPage(): Promise<Page> {
+  const { page } = await getSession();
+  return page;
+}
+
+export async function getConsoleErrors(): Promise<string[]> {
+  const { consoleErrors } = await getSession();
+  return [...consoleErrors];
+}
+
+export async function clearConsoleErrors(): Promise<void> {
+  const { consoleErrors } = await getSession();
+  consoleErrors.length = 0;
 }
 
 function normalizeUrl(url: string): string {

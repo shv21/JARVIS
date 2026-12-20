@@ -12,6 +12,8 @@ conversation, dashboard, tracker) - and now handles general instructions too:
 - "Open YouTube." → browser automation
 - "Create a folder called My Projects." → workspace file operation
 - "Create a portfolio website." → project scaffolding
+- "Build me a task app using Next.js." → project scaffolding + coding agent
+- "Inspect project my-app." → codebase intelligence
 - "Run console.log(6 * 7)." → code execution (with approval)
 - "Explain how Docker works." → plain conversational answer
 - "Add job." → the guided job conversation, unchanged
@@ -114,6 +116,12 @@ npm run build && npm start
 | `desktop_screenshot` / `desktop_ocr` | Screen capture + Windows OCR | safe |
 | `open_project` | Open a workspace project in VS Code / Explorer | safe |
 | `dev_server_start` | Start a dev server detached with a log file | confirm |
+| `project_inspect` | Stack, scripts, deps, entry points, git status, tree | safe |
+| `code_search` | Search source files by text/regex | safe |
+| `file_patch` | Validated find/replace edit with backup | safe |
+| `self_debug` | Run a command, diagnose failures with the model, patch and rerun (bounded) | confirm |
+| `browser_test` | Open a running project, collect console errors, verify text, screenshot | safe |
+| `project_memory_save` / `project_memory_search` | Development notes per project (separate from personal memory) | safe |
 
 All file operations are sandboxed to the JARVIS workspace
 (`%USERPROFILE%\JARVIS-Workspace` by default). Every tool execution is logged to the
@@ -165,6 +173,39 @@ on: slam the mouse into a screen corner to abort any runaway action.
 **Security limits:** only the helper's named actions exist; typing, clicking and
 closing windows always require your approval; the app never executes arbitrary
 shell strings from the model.
+
+## Coding agent
+
+The coding agent is a separate module (`src/lib/agent/coding/`) that reuses the
+same runtime and tool registry:
+
+- **Project scaffolding** - `project_create` templates: `portfolio`, `static`,
+  `node-cli`, `next-app`, `react-app`, `express-api`, `fastapi` (each is a runnable
+  starter, git-initialized for rollback).
+- **Codebase intelligence** - `project_inspect` reports the stack, dependencies,
+  npm scripts, config files, entry points, git status and a file tree;
+  `code_search` greps sources by text or regex.
+- **Safe editing** - `file_patch` applies an exact find/replace, refuses missing
+  or ambiguous matches, and keeps a timestamped backup in `.jarvis/backups`.
+- **Self-debugging loop** - `self_debug` runs a build/test command, feeds the
+  failure to the local model for a structured diagnosis, applies only validated
+  patches and reruns - bounded by `maxAttempts`. It never reports success unless
+  the command actually passes.
+- **Browser testing** - `browser_test` opens a running app, waits for it to
+  settle, collects console/page errors, counts UI elements, checks expected text
+  and captures a screenshot.
+- **Development memory** - `project_memory_save/search` store per-project notes
+  (purpose, stack, commands, decisions, known issues) in their own table,
+  separate from personal memory.
+
+Typical flow for "build me a task app using Next.js":
+1. `project_create` (`next-app`)
+2. `project_inspect` to confirm the layout
+3. feature files via `file_write` / `file_patch`
+4. `terminal_execute` (`npm install` - approval) 
+5. `self_debug` with `npm run build`
+6. `dev_server_start` + `browser_test`
+7. final report with location, stack, tests and how to run it
 
 ## Using JARVIS
 
@@ -218,7 +259,8 @@ src/
       browser.ts           # shared Playwright session
       webSearch.ts         # Bing results parser
       memory.ts            # memory with secret refusal
-prisma/schema.prisma        # Job, Memory, ActionLog
+      coding/              # coding agent: templates, inspector, patcher, self-debug, browser test, project memory
+prisma/schema.prisma        # Job, Memory, ProjectMemory, ActionLog
 tests/                     # Playwright E2E
 ```
 

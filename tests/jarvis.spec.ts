@@ -169,3 +169,34 @@ test.describe('JARVIS desktop automation (safe actions)', () => {
     await expect(page.getByTestId('conversation')).toContainText('window_list', { timeout: 45000 });
   });
 });
+
+test.describe('JARVIS coding agent (fallback planner)', () => {
+  test('inspects the workspace project', async ({ page }) => {
+    await page.goto('/');
+    const input = page.getByTestId('assistant-input');
+    await input.fill('inspect project');
+    await input.press('Enter');
+    await expect(page.getByTestId('conversation')).toContainText('Stack:', { timeout: 45000 });
+  });
+
+  test('scaffolds a React app project', async ({ page }) => {
+    await page.goto('/');
+    const input = page.getByTestId('assistant-input');
+    await input.fill('build me a react app called e2e-react-demo');
+    await input.press('Enter');
+    await expect(page.getByTestId('conversation')).toContainText('Project created', { timeout: 45000 });
+
+    const dir = path.join(process.env.USERPROFILE || '', 'JARVIS-Workspace', 'e2e-react-demo');
+    expect(fs.existsSync(path.join(dir, 'package.json'))).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'src', 'App.jsx'))).toBe(true);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('browser-tests a running site', async ({ page }) => {
+    await page.goto('/');
+    const input = page.getByTestId('assistant-input');
+    await input.fill('test website http://localhost:3100');
+    await input.press('Enter');
+    await expect(page.getByTestId('conversation')).toContainText('HTTP 200', { timeout: 60000 });
+  });
+});

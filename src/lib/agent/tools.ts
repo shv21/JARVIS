@@ -16,6 +16,12 @@ import {
 } from './browser';
 import { webSearch } from './webSearch';
 import { deleteMemory, listMemories, saveMemory, searchMemories, type MemoryCategory } from './memory';
+import { buildTemplateFiles, type ProjectTemplate } from './coding/templates';
+import { inspectProject, searchCode } from './coding/inspector';
+import { patchFile } from './coding/patcher';
+import { runSelfDebug } from './coding/selfDebug';
+import { runBrowserTest } from './coding/browserTest';
+import { saveProjectNote, searchProjectNotes } from './coding/projectMemory';
 
 /**
  * Agent tool registry - the ONLY way the AI can touch the outside world.
@@ -39,7 +45,7 @@ export const agentToolArgs = {
   }),
   project_create: z.object({
     name: z.string().trim().min(1).max(80),
-    template: z.enum(['portfolio', 'node-cli', 'static']),
+    template: z.enum(['portfolio', 'static', 'node-cli', 'next-app', 'react-app', 'express-api', 'fastapi']),
   }),
   terminal_execute: z.object({ command: z.string().trim().min(1).max(500) }),
   job_management: z.object({
@@ -66,6 +72,29 @@ export const agentToolArgs = {
   dev_server_start: z.object({
     command: z.string().trim().min(1).max(300),
     projectPath: z.string().trim().max(300).optional(),
+  }),
+  project_inspect: z.object({ path: z.string().trim().max(300).optional() }),
+  code_search: z.object({ query: z.string().trim().min(1).max(200), path: z.string().trim().max(300).optional() }),
+  file_patch: z.object({
+    path: z.string().trim().min(1).max(300),
+    find: z.string().min(1).max(20000),
+    replace: z.string().max(20000),
+    replaceAll: z.boolean().optional(),
+  }),
+  self_debug: z.object({
+    command: z.string().trim().min(1).max(300),
+    projectPath: z.string().trim().max(300).optional(),
+    maxAttempts: z.coerce.number().int().min(1).max(4).default(2),
+  }),
+  browser_test: z.object({ url: z.string().trim().min(3).max(2000), expectText: z.string().trim().max(200).optional() }),
+  project_memory_save: z.object({
+    project: z.string().trim().min(1).max(120),
+    note: z.string().trim().min(1).max(4000),
+    category: z.enum(['purpose', 'stack', 'decision', 'issue', 'change', 'command', 'general']).optional(),
+  }),
+  project_memory_search: z.object({
+    project: z.string().trim().max(120).optional(),
+    query: z.string().trim().max(200).optional(),
   }),
 };
 
@@ -101,6 +130,13 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   desktop_ocr: 'Read text from a screenshot using Windows OCR (not full visual understanding). Args: imagePath?.',
   open_project: 'Open a project folder from the workspace in VS Code (or Explorer). Args: name.',
   dev_server_start: 'Start a long-running process such as a dev server in the background and return its PID and log path. Args: command, projectPath?.',
+  project_inspect: 'Inspect a project folder: stack, dependencies, scripts, config files, entry points, git status and file tree. Args: path?.',
+  code_search: 'Search source files by text or regex inside a project. Args: query, path?.',
+  file_patch: 'Safely modify a file with an exact find/replace (validated, backed up). Args: path, find, replace, replaceAll?.',
+  self_debug: 'Run a command and, if it fails, let the local model diagnose and patch the errors, then rerun (bounded). Args: command, projectPath?, maxAttempts?.',
+  browser_test: 'Open a running project in the browser, check for console errors and structure, verify expected text, and capture a screenshot. Args: url, expectText?.',
+  project_memory_save: 'Remember a durable note about a project (purpose, stack, decision, known issue...). Args: project, note, category?.',
+  project_memory_search: 'Look up project notes. Args: project?, query?.',
 };
 
 export const AGENT_TOOL_CATALOG = (Object.keys(agentToolArgs) as AgentToolName[])
@@ -108,7 +144,7 @@ export const AGENT_TOOL_CATALOG = (Object.keys(agentToolArgs) as AgentToolName[]
   .join('\n');
 
 export function permissionFor(name: AgentToolName, args: Record<string, unknown>): PermissionLevel {
-  if (name === 'terminal_execute' || name === 'code_execute' || name === 'dev_server_start') return 'confirm';
+  if (name === 'terminal_execute' || name === 'code_execute' || name === 'dev_server_start' || name === 'self_debug') return 'confirm';
   if (name === 'app_close') return 'confirm';
   if (name === 'desktop_type' || name === 'desktop_keys' || name === 'desktop_click') return 'confirm';
   if (name === 'browser_click' && clickLooksSensitive(String(args.selector || ''))) return 'confirm';
@@ -266,6 +302,23 @@ async function createProject(name: string, template: string): Promise<ToolExecut
   const dir = resolveInsideWorkspace(slug);
   await fs.mkdir(dir, { recursive: true });
   const written: string[] = [];
+
+  const templated = buildTemplateFiles(template as ProjectTemplate, slug);
+  if (templated) {
+    for (const [rel, content] of Object.entries(templated)) {
+      const fileAbs = path.join(dir, rel.split('/').join(path.sep));
+      await fs.mkdir(path.dirname(fileAbs), { recursive: true });
+      await fs.writeFile(fileAbs, content, 'utf8');
+      written.push(rel);
+    }
+    // Git gives the coding agent rollback support for later changes.
+    const gitInit = await runCommand('git init', { cwdRel: slug });
+    return {
+      ok: true,
+      output: `Project created at ${slug}/ (${written.join(', ')}).${gitInit.ok ? ' Git initialized for rollback.' : ''}`,
+      data: { path: slug, files: written, git: gitInit.ok },
+    };
+  }
 
   if (template === 'portfolio') {
     await fs.writeFile(path.join(dir, 'index.html'), PORTFOLIO_HTML(slug), 'utf8');
@@ -497,6 +550,100 @@ async function executeAgentToolImpl(name: AgentToolName, args: Record<string, un
         ok: true,
         output: `Started "${args.command}" (PID ${res.pid}). Output is logged to ${res.logPath} - read it with file_read.`,
         data: res,
+      };
+    }
+    case 'project_inspect': {
+      const info = await inspectProject(args.path ? String(args.path) : '.');
+      const lines = [
+        `Project: ${info.path} (${info.absolutePath})`,
+        `Stack: ${info.stack.join(', ') || 'unknown'}`,
+        `Files: ${info.fileCount}`,
+        Object.keys(info.scripts).length
+          ? `Scripts: ${Object.entries(info.scripts).map(([k, v]) => `${k}="${v}"`).join(', ')}`
+          : null,
+        info.entryPoints.length ? `Entry points: ${info.entryPoints.join(', ')}` : null,
+        info.configFiles.length ? `Config: ${info.configFiles.join(', ')}` : null,
+        info.gitStatus !== null ? `Git: ${info.gitStatus || 'clean'}` : null,
+        `Tree:\n${info.tree.slice(0, 60).join('\n')}`,
+      ].filter(Boolean);
+      return { ok: true, output: lines.join('\n').slice(0, 8000), data: info };
+    }
+    case 'code_search': {
+      const res = await searchCode({ query: String(args.query), relPath: args.path ? String(args.path) : '.' });
+      return {
+        ok: true,
+        output: res.matches.length
+          ? res.matches.map((m) => `${m.file}:${m.line}: ${m.text}`).join('\n')
+          : `No matches in ${res.scannedFiles} files.`,
+        data: res,
+      };
+    }
+    case 'file_patch': {
+      const res = await patchFile({
+        path: String(args.path),
+        find: String(args.find),
+        replace: String(args.replace ?? ''),
+        replaceAll: Boolean(args.replaceAll),
+      });
+      return {
+        ok: true,
+        output: `Patched ${res.path} (${res.replaced} replacement${res.replaced === 1 ? '' : 's'}, backup: ${res.backup}).`,
+        data: res,
+      };
+    }
+    case 'self_debug': {
+      const res = await runSelfDebug({
+        command: String(args.command),
+        projectPath: args.projectPath ? String(args.projectPath) : '.',
+        maxAttempts: Number(args.maxAttempts) || 2,
+      });
+      const summary = res.attempts
+        .map((a) => `attempt ${a.attempt}: ${a.ok ? 'PASS' : 'FAIL'}${a.fixes.length ? ` (${a.fixes.filter((f) => f.applied).length} fix(es) applied)` : ''}`)
+        .join('\n');
+      return {
+        ok: res.ok,
+        output: `${res.ok ? 'Command passes now.' : 'Command still failing.'}\n${summary}${res.note ? `\nNote: ${res.note}` : ''}\n\n${res.finalOutput.slice(0, 2500)}`,
+        data: res,
+      };
+    }
+    case 'browser_test': {
+      const res = await runBrowserTest({
+        url: String(args.url),
+        expectText: args.expectText ? String(args.expectText) : undefined,
+      });
+      return {
+        ok: res.ok,
+        output: [
+          `${res.ok ? 'Browser test passed' : 'Browser test found problems'}: ${res.url} "${res.title}" [HTTP ${res.status}]`,
+          `Links ${res.counts.links}, buttons ${res.counts.buttons}, forms ${res.counts.forms}, inputs ${res.counts.inputs}`,
+          res.expectTextFound !== null ? `Expected text ${res.expectTextFound ? 'found' : 'NOT found'}` : null,
+          `Console errors: ${res.consoleErrors.length ? res.consoleErrors.join(' | ') : 'none'}`,
+          `Screenshot: ${res.screenshot}`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        data: res,
+      };
+    }
+    case 'project_memory_save': {
+      const note = await saveProjectNote({
+        project: String(args.project),
+        note: String(args.note),
+        category: (args.category as never) || 'general',
+      });
+      return { ok: true, output: `Noted for ${note.project}: ${note.note.slice(0, 120)}`, data: note };
+    }
+    case 'project_memory_search': {
+      const notes = await searchProjectNotes({
+        project: args.project ? String(args.project) : undefined,
+        query: args.query ? String(args.query) : undefined,
+      });
+      return {
+        ok: true,
+        output: notes.length
+          ? notes.map((n) => `- [${n.project}/${n.category}] ${n.note}`).join('\n')
+          : 'No project notes found.',
+        data: notes,
       };
     }
     default:

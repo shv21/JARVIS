@@ -211,17 +211,58 @@ export function fallbackPlan(text: string): Plan {
     };
   }
 
-  if (/\b(create|build|make|generate)\b/i.test(input) && /\b(portfolio|website|web page|site)\b/i.test(input)) {
-    const nameMatch = input.match(/(?:called|named)\s+["']?([\w -]+)["']?/i);
+  // Project scaffolding with a stack inferred from the request.
+  if (/\b(create|build|make|generate|scaffold)\b/i.test(input) && /\b(app|application|website|web page|site|api|project|portfolio)\b/i.test(input)) {
+    const template = /\bnext(\.js|js)?\b/i.test(input)
+      ? 'next-app'
+      : /\breact\b/i.test(input)
+        ? 'react-app'
+        : /\bexpress\b/i.test(input)
+          ? 'express-api'
+          : /\bfastapi\b/i.test(input)
+            ? 'fastapi'
+            : /\bportfolio\b/i.test(input)
+              ? 'portfolio'
+              : null;
+    if (template) {
+      const nameMatch = input.match(/(?:called|named)\s+["']?([\w -]+)["']?/i);
+      const name = nameMatch ? nameMatch[1].trim() : template === 'portfolio' ? 'portfolio-site' : `${template.replace(/-/g, '-')}`;
+      return {
+        goal,
+        steps: [
+          {
+            tool: 'project_create',
+            args: { name, template },
+            description: `Scaffold a ${template} project "${name}"`,
+          },
+        ],
+        needsChat: false,
+      };
+    }
+  }
+
+  // Inspect / analyse an existing project.
+  if (/\b(inspect|analy[sz]e|review)\b.*\bproject\b/i.test(input)) {
+    const projectMatch = input.match(/\bproject\s+["']?([\w.-]+)["']?/i);
     return {
       goal,
       steps: [
         {
-          tool: 'project_create',
-          args: { name: nameMatch ? nameMatch[1].trim() : 'portfolio-site', template: 'portfolio' },
-          description: 'Scaffold a portfolio website',
+          tool: 'project_inspect',
+          args: projectMatch ? { path: projectMatch[1] } : {},
+          description: projectMatch ? `Inspect project "${projectMatch[1]}"` : 'Inspect the workspace project',
         },
       ],
+      needsChat: false,
+    };
+  }
+
+  // Browser-test a running site.
+  const testSite = input.match(/\btest\s+(?:the\s+)?(?:website|site|page|url|app)\s+(https?:\/\/\S+)/i);
+  if (testSite) {
+    return {
+      goal,
+      steps: [{ tool: 'browser_test', args: { url: testSite[1] }, description: `Browser-test ${testSite[1]}` }],
       needsChat: false,
     };
   }

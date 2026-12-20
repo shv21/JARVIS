@@ -52,3 +52,13 @@ model ActionLog {
 
   @@index([createdAt])
 }
+
+model ProjectMemory {
+  id        String   @id @default(cuid())
+  project   String
+  note      String
+  category  String   @default("general") // purpose | stack | decision | issue | change | command
+  createdAt DateTime @default(now())
+
+  @@index([project])
+}
