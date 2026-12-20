@@ -296,6 +296,35 @@ export function fallbackPlan(text: string): Plan {
     };
   }
 
+  // Memory commands (before the "remember X" save route, which they would otherwise match).
+  if (/\bwhat do you remember\b|\bmy memories\b/i.test(input)) {
+    return { goal, steps: [{ tool: 'memory_search', args: {}, description: 'List what I remember' }], needsChat: false };
+  }
+  if (/\bwhat projects? am i working on\b|\bmy projects\b/i.test(input)) {
+    return { goal, steps: [{ tool: 'project_memory_search', args: {}, description: 'List project memories' }], needsChat: false };
+  }
+  const forgetMatch = input.match(/\bforget\b\s*(?:the\s+)?(.+)/i);
+  if (forgetMatch) {
+    const target = forgetMatch[1].trim();
+    return { goal, steps: [{ tool: 'memory_forget', args: { query: target }, description: `Forget memories about "${target}"` }], needsChat: false };
+  }
+  const updatePref = input.match(/\bupdate my ([\w ]{2,40}) (?:to|as) (.+)/i);
+  if (updatePref) {
+    const key = updatePref[1].trim().toLowerCase().replace(/\s+/g, '-');
+    return {
+      goal,
+      steps: [{ tool: 'memory_save', args: { key, value: `${updatePref[1].trim()}: ${updatePref[2].trim()}`, category: 'preference' }, description: `Update ${key}` }],
+      needsChat: false,
+    };
+  }
+  const decidedMatch = input.match(/\bwhat did we decide about (.+)/i);
+  if (decidedMatch) {
+    return { goal, steps: [{ tool: 'memory_search', args: { query: decidedMatch[1].trim() }, description: `Recall the decision about ${decidedMatch[1].trim()}` }], needsChat: false };
+  }
+  if (/\bcontinue where we left off\b|\bwhat was i working on\b/i.test(input)) {
+    return { goal, steps: [{ tool: 'project_memory_search', args: {}, description: 'Recall recent project work' }], needsChat: false };
+  }
+
   const rememberMatch = input.match(/\bremember\s+(?:that\s+)?(.+)/i);
   if (rememberMatch) {
     const fact = rememberMatch[1].trim();
@@ -393,7 +422,7 @@ export function fallbackPlan(text: string): Plan {
 
 export async function createPlan(text: string, history: ChatMessage[], aiUp: boolean): Promise<Plan> {
   if (aiUp) {
-    const memories = await memoryContext();
+    const memories = await memoryContext(text);
     const base = `${PLANNER_SYSTEM}\nThe workspace root on disk is: ${workspaceRoot()}`;
     const system = memories ? `${base}\n\nLong-term memory about the user:\n${memories}` : base;
     const raw = await chatJson(system, [...history.slice(-6), { role: 'user', content: text }]);

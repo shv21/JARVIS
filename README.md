@@ -174,6 +174,40 @@ on: slam the mouse into a screen corner to abort any runaway action.
 closing windows always require your approval; the app never executes arbitrary
 shell strings from the model.
 
+## Memory system
+
+Four layers, implemented in `src/lib/agent/memory/`:
+
+| Layer | What it holds | Where |
+| --- | --- | --- |
+| **Working** | Current conversation: recent messages within a char budget + the active task/pending action | `working.ts` (computed per request, nothing extra sent to the model) |
+| **Episodic** | Important events, decisions, completed tasks, corrections | `Memory` rows with `layer = episodic` |
+| **Semantic** | Stable facts and preferences (language, style, stack, goals) | `Memory` rows with `layer = semantic` |
+| **Project** | Per-project purpose, stack, location, commands, decisions, issues, progress | `ProjectMemory` (structured `field` rows upserted per project) |
+
+**Extraction** (`extraction.ts`): after a conversation idles, the client triggers
+`POST /api/memory/process`. The server hashes the conversation (idempotent,
+unique constraint = no duplicate/concurrent processing), asks the local model for
+structured candidates (validated by Zod), scores importance, filters secrets and
+sensitive attributes, and stores via `saveMemory` - which detects duplicates and
+resolves contradictions by confidence/importance instead of silently
+overwriting important facts. Without the model, explicit statements
+("remember that…", "I prefer…", "we decided…") are extracted deterministically.
+Toggle automatic extraction in the Memory panel.
+
+**Retrieval** (`retrieval.ts`): lexical relevance (token overlap) + importance +
+recency + pinned boost, injected into planner/chat prompts before answering.
+`EmbeddingProvider` is the extension point for vector search
+(`OLLAMA_EMBED_MODEL`); no paid APIs are involved.
+
+**Personalization**: stable `preference` memories are injected as user
+preferences; every memory is user-visible and editable in the Memory panel, so
+wrong assumptions can be corrected.
+
+**Memory commands**: "remember that…", "what do you remember about me?",
+"what projects am I working on?", "forget…", "update my … to …",
+"what did we decide about…", "continue where we left off".
+
 ## Coding agent
 
 The coding agent is a separate module (`src/lib/agent/coding/`) that reuses the
@@ -236,7 +270,12 @@ folder creation, the code-execution approval gate, and memory save/delete/secret
 | `GET/POST /api/jobs`, `GET/PATCH/DELETE /api/jobs/:id` | Job CRUD |
 | `GET /api/stats` | Dashboard counters |
 | `POST /api/assistant` | Conversation turn: `{ messages, pending }` → `{ reply, pending, steps?, refreshJobs? }` |
-| `GET/POST /api/memory`, `DELETE /api/memory/:id` | Long-term memory |
+| `GET/POST /api/memory`, `DELETE /api/memory?confirm=true` | List (q/layer/category), save, delete all |
+| `PATCH/DELETE /api/memory/:id` | Edit or delete one memory |
+| `GET /api/memory/export`, `POST /api/memory/import` | Export / import memory JSON |
+| `POST /api/memory/process` | Background extraction for an idle conversation |
+| `GET/POST /api/project-memory`, `DELETE /api/project-memory/:id` | Project memory |
+| `GET/PATCH /api/settings` | Auto-extraction toggle |
 | `GET /api/agent/logs` | Recent tool activity |
 | `GET /api/health` | DB + Ollama availability |
 
@@ -258,9 +297,10 @@ src/
       shell.ts             # restricted command runner
       browser.ts           # shared Playwright session
       webSearch.ts         # Bing results parser
-      memory.ts            # memory with secret refusal
+      memory.ts            # memory facade with secret refusal
+      memory/              # V5 layers: store, retrieval, extraction, jobs, project, settings, working
       coding/              # coding agent: templates, inspector, patcher, self-debug, browser test, project memory
-prisma/schema.prisma        # Job, Memory, ProjectMemory, ActionLog
+prisma/schema.prisma        # Job, Memory, ProjectMemory, MemoryJob, Setting, ActionLog
 tests/                     # Playwright E2E
 ```
 

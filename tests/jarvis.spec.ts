@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+﻿import { expect, test } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -122,8 +122,8 @@ test.describe('JARVIS agent tools (fallback planner)', () => {
 
     const row = page.locator('li', { hasText: key });
     await row.hover();
-    await page.getByLabel(`Forget ${key}`).click();
-    await expect(page.getByText(key)).toHaveCount(0);
+    await page.getByLabel(`Delete ${key}`).click();
+    await expect(page.locator('li', { hasText: key })).toHaveCount(0);
   });
 
   test('refuses to store secrets in memory', async ({ page }) => {
@@ -200,3 +200,75 @@ test.describe('JARVIS coding agent (fallback planner)', () => {
     await expect(page.getByTestId('conversation')).toContainText('HTTP 200', { timeout: 60000 });
   });
 });
+
+test.describe('JARVIS memory system (V5)', () => {
+  test('memory persists across a reload and is recalled by the assistant', async ({ page }) => {
+    await page.goto('/');
+    const key = `favorite-stack-${Date.now()}`;
+    await page.getByLabel('Memory key').fill(key);
+    await page.getByLabel('Memory value').fill('I love TypeScript and React');
+    await page.getByLabel('Save memory').click();
+    await expect(page.getByText(key)).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByText(key)).toBeVisible();
+
+    const input = page.getByTestId('assistant-input');
+    await input.fill('what do you remember about me');
+    await input.press('Enter');
+    await expect(page.getByTestId('conversation')).toContainText(key, { timeout: 45000 });
+  });
+
+  test('assistant saves explicit memories once (duplicate detection)', async ({ page }) => {
+    await page.goto('/');
+    const input = page.getByTestId('assistant-input');
+    const phrase = `remember that I prefer tabs over spaces ${Date.now()}`;
+    await input.fill(phrase);
+    await input.press('Enter');
+    await expect(page.getByTestId('conversation')).toContainText('Remembered', { timeout: 45000 });
+    await input.fill(phrase);
+    await input.press('Enter');
+    await expect(page.getByTestId('conversation')).toContainText('(unchanged)', { timeout: 45000 });
+
+    const res = await page.request.get('/api/memory?q=tabs');
+    const data = await res.json();
+    const matches = (data.items || []).filter((m: { value: string }) => m.value.includes('tabs over spaces'));
+    expect(matches.length).toBe(1);
+  });
+
+  test('edits and deletes a memory, and deleted memories are no longer retrievable', async ({ page }) => {
+    await page.goto('/');
+    const key = `edit-target-${Date.now()}`;
+    await page.getByLabel('Memory key').fill(key);
+    await page.getByLabel('Memory value').fill('old value');
+    await page.getByLabel('Save memory').click();
+    await expect(page.getByText(key)).toBeVisible();
+
+    await page.getByLabel(`Edit ${key}`).click();
+    const editInput = page.getByLabel(`New value for ${key}`);
+    await editInput.fill('new improved value');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('new improved value')).toBeVisible();
+
+    await page.getByLabel(`Delete ${key}`).click();
+    await expect(page.locator('li', { hasText: key })).toHaveCount(0);
+
+    const res = await page.request.get(`/api/memory?q=${encodeURIComponent(key)}`);
+    const data = await res.json();
+    expect((data.items || []).length).toBe(0);
+  });
+
+  test('stores and lists project-specific memory separately', async ({ page }) => {
+    const project = `demo-project-${Date.now()}`;
+    const res = await page.request.post('/api/project-memory', {
+      data: { project, field: 'stack', note: 'Next.js + Prisma + SQLite', category: 'stack' },
+    });
+    expect(res.ok()).toBe(true);
+
+    await page.goto('/');
+    await page.getByRole('button', { name: 'projects', exact: true }).click();
+    await expect(page.getByText(project)).toBeVisible();
+    await expect(page.getByText('Next.js + Prisma + SQLite')).toBeVisible();
+  });
+});
+

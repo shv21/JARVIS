@@ -11,6 +11,7 @@ import { JOB_STATUSES, type JobStatus } from './schemas';
 import { chatAnswer, createPlan, type Plan } from './agent/planner';
 import { runPlan, type PlanRun, type StepResult } from './agent/runtime';
 import { workspaceRoot } from './agent/workspace';
+import { buildWorkingContext } from './agent/memory';
 
 /**
  * Conversation orchestrator for JARVIS.
@@ -452,7 +453,9 @@ export async function handleAssistantMessage({
 }): Promise<AssistantReply> {
   const lastUser = [...messages].reverse().find((m) => m.role === 'user');
   const text = lastUser?.content?.trim() || '';
-  const history: ChatMessage[] = messages.slice(-8);
+  // Working memory: only the recent messages that fit the context budget.
+  const working = buildWorkingContext(messages, pending);
+  const history: ChatMessage[] = working.messages;
   const aiUp = await isOllamaAvailable();
 
   if (pending?.type === 'approve_action') {

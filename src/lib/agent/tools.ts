@@ -61,6 +61,7 @@ export const agentToolArgs = {
     category: z.enum(['preference', 'project', 'decision', 'context', 'general']).optional(),
   }),
   memory_search: z.object({ query: z.string().trim().max(100).optional() }),
+  memory_forget: z.object({ query: z.string().trim().min(1).max(100) }),
   app_open: z.object({ name: z.string().trim().min(1).max(120) }),
   app_close: z.object({ name: z.string().trim().max(120).optional() }),
   window_list: z.object({}),
@@ -121,6 +122,7 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   job_management: 'Manage tracked jobs. Args: action (add|list|update|delete|statistics|followups), args.',
   memory_save: 'Remember a durable fact about the user or a project. Args: key, value, category?.',
   memory_search: 'Look up remembered facts. Args: query?.',
+  memory_forget: 'Delete memories matching a query (requires approval). Args: query.',
   app_open: 'Open a desktop application by name (e.g. "Visual Studio Code", "Google Chrome"). Args: name.',
   app_close: 'Close a running application window by name (closes the focused window when name is omitted). Args: name?.',
   window_list: 'List visible windows on the desktop. Args: none.',
@@ -152,6 +154,7 @@ export function permissionFor(name: AgentToolName, args: Record<string, unknown>
   if (name === 'desktop_type' || name === 'desktop_keys' || name === 'desktop_click') return 'confirm';
   if (name === 'browser_click' && clickLooksSensitive(String(args.selector || ''))) return 'confirm';
   if (name === 'job_management' && args.action === 'delete') return 'confirm';
+  if (name === 'memory_forget') return 'confirm';
   return 'safe';
 }
 
@@ -444,12 +447,21 @@ async function executeAgentToolImpl(name: AgentToolName, args: Record<string, un
       return { ok: true, output, data };
     }
     case 'memory_save': {
-      const memory = await saveMemory({
+      const result = await saveMemory({
         key: String(args.key),
         value: String(args.value),
         category: (args.category as MemoryCategory) || 'general',
       });
-      return { ok: true, output: `Remembered "${memory.key}".`, data: memory };
+      const conflictNote = result.conflict
+        ? result.conflict.resolved === 'kept_existing'
+          ? ` I kept the existing value ("${result.conflict.previousValue.slice(0, 80)}") because it is more important.`
+          : ` I updated it from "${result.conflict.previousValue.slice(0, 80)}".`
+        : '';
+      return {
+        ok: true,
+        output: `Remembered "${result.memory.key}" (${result.action}).${conflictNote}`,
+        data: result,
+      };
     }
     case 'memory_search': {
       const list = await searchMemories(args.query ? String(args.query) : '');
@@ -458,6 +470,16 @@ async function executeAgentToolImpl(name: AgentToolName, args: Record<string, un
         output: list.length ? list.map((m) => `- ${m.key}: ${m.value}`).join('\n') : 'No memories found.',
         data: list,
       };
+    }
+    case 'memory_forget': {
+      const matches = await searchMemories(String(args.query));
+      if (matches.length === 0) return { ok: true, output: `Nothing in memory matches "${args.query}".` };
+      const removed: string[] = [];
+      for (const memory of matches.slice(0, 5)) {
+        await deleteMemory(memory.id);
+        removed.push(memory.key);
+      }
+      return { ok: true, output: `Forgot: ${removed.join(', ')}.`, data: removed };
     }
     case 'app_open': {
       const res = await callDesktopHelper('open_app', { name: String(args.name) });

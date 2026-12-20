@@ -104,6 +104,22 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
   }, [messages, sending]);
 
+  // Background memory extraction: once the conversation goes idle, let the
+  // server pull out durable memories (idempotent, fire-and-forget).
+  useEffect(() => {
+    if (messages.length < 3) return undefined;
+    const timer = setTimeout(() => {
+      fetch('/api/memory/process', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: messages.slice(-12).map(({ role, content }) => ({ role, content })),
+        }),
+      }).catch(() => {});
+    }, 15000);
+    return () => clearTimeout(timer);
+  }, [messages]);
+
   const toggleMic = () => {
     if (speech.listening) {
       speech.stop();
