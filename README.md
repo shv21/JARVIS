@@ -174,6 +174,52 @@ on: slam the mouse into a screen corner to abort any runaway action.
 closing windows always require your approval; the app never executes arbitrary
 shell strings from the model.
 
+## Voice system (V9)
+
+The voice layer is modular (`src/lib/voice/` + `src/hooks/useSpeech.ts`):
+
+```text
+microphone → VAD (WebAudio, local) → STT (browser) → /api/assistant (orchestrator)
+          → text reply → TTS (SpeechSynthesis) → speakers
+```
+
+- **STT**: Web Speech API (`SpeechRecognition`, Chrome/Edge). **TTS**: `speechSynthesis`.
+- **VAD**: energy-based voice activity detection over the mic stream (`vad.ts`) -
+  local, used for the live level meter and speech/silence state. No audio is stored.
+- **Barge-in**: while JARVIS speaks, continuous mode keeps listening; a genuine
+  utterance immediately stops TTS and is processed instead. An echo guard
+  (`isEchoOfSpeech`) prevents JARVIS from reacting to its own speaker output.
+- **Push-to-talk**: hold the hand button (or Space when not typing) as a reliable
+  alternative to continuous mode.
+- **Continuous mode**: the mic restarts automatically after each turn.
+- **Languages**: English, Hindi and Hinglish (`en-IN` / `hi-IN`), with a heuristic
+  auto-detection (Devanagari → Hindi, romanized Hindi → Hinglish).
+- **Settings**: voice, speaking speed and language persist in `localStorage`.
+- **Conversation continuity**: voice and typing share one conversation and the
+  same V5 memory / V6 orchestrator - there is no separate voice memory.
+
+**Online vs offline - honest status:**
+- The *browser* speech engines are used as-is. In Chrome, speech recognition sends
+  audio to Google's speech service and Hindi/Hinglish voices come from the OS -
+  that is the **online/browser mode**.
+- **Offline voice mode is not implemented.** Local models (faster-whisper,
+  Vosk, Piper, Silero VAD) were evaluated but not installed: they need multi-GB
+  downloads and a separate audio streaming pipeline. The module boundaries
+  (`useSpeech` provider, `vad.ts`) are ready for such adapters, and the app falls
+  back to **text input**, which works fully offline.
+- **Wake word ("Hey JARVIS") is not implemented** - a reliable local wake-word
+  detector was not feasible here, so the UI offers push-to-talk and continuous
+  mode instead (the toggle is shown disabled, never faked).
+
+**Privacy**: JARVIS stores no audio and keeps no recordings; transcripts live only
+in the conversation (deletable by clearing the chat or memories). Mic activity is
+always visible in the UI, and stopping listening ends all audio capture.
+
+**Troubleshooting**: mic denied → allow it in the browser's site settings; no voice
+listed → the OS has no TTS voices installed; "voice input unsupported" → use Chrome
+or Edge, or type instead; background noise → the VAD adapts its noise floor, and
+push-to-talk avoids false turns.
+
 ## Integrations
 
 External services live in `src/lib/integrations/` behind a central registry. Tokens

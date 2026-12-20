@@ -118,7 +118,7 @@ test.describe('JARVIS agent tools (fallback planner)', () => {
     await page.getByLabel('Memory key').fill(key);
     await page.getByLabel('Memory value').fill('Pune');
     await page.getByLabel('Save memory').click();
-    await expect(page.getByText(key)).toBeVisible();
+    await expect(page.locator('li', { hasText: key }).first()).toBeVisible();
 
     const row = page.locator('li', { hasText: key });
     await row.hover();
@@ -242,13 +242,13 @@ test.describe('JARVIS memory system (V5)', () => {
     await page.getByLabel('Memory key').fill(key);
     await page.getByLabel('Memory value').fill('old value');
     await page.getByLabel('Save memory').click();
-    await expect(page.getByText(key)).toBeVisible();
+    await expect(page.locator('li', { hasText: key }).first()).toBeVisible();
 
     await page.getByLabel(`Edit ${key}`).click();
     const editInput = page.getByLabel(`New value for ${key}`);
     await editInput.fill('new improved value');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(page.getByText('new improved value')).toBeVisible();
+    await expect(page.locator('li', { hasText: 'new improved value' }).first()).toBeVisible();
 
     await page.getByLabel(`Delete ${key}`).click();
     await expect(page.locator('li', { hasText: key })).toHaveCount(0);
@@ -443,3 +443,21 @@ test.describe('JARVIS integrations (V8)', () => {
     expect(github.status).toBe('not_connected');
   });
 });
+
+test.describe('JARVIS voice system (V9)', () => {
+  test('voice controls render and preferences persist', async ({ page }) => {
+    await page.goto('/');
+    const panel = page.locator('section[aria-label="JARVIS assistant"]');
+    await expect(panel.getByTestId('voice-state')).toHaveText('Idle');
+
+    await panel.getByLabel('Voice language').selectOption('hi');
+    await panel.getByLabel('Voice settings').click();
+    await page.locator('#voice-rate').fill('1.3');
+
+    await page.reload();
+    await expect(panel.getByLabel('Voice language')).toHaveValue('hi');
+    await panel.getByLabel('Voice settings').click();
+    await expect(page.locator('#voice-rate')).toHaveValue('1.3');
+  });
+});
+

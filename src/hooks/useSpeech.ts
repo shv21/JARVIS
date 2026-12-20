@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { splitForSpeech } from '@/lib/voice/core';
 
 /** Minimal typings for the Web Speech API (not in lib.dom for all browsers). */
 type SpeechRecognitionEventLike = {
@@ -20,13 +21,21 @@ type SpeechRecognitionLike = {
   onend: (() => void) | null;
 };
 
-export function useSpeechRecognition({ onFinal }: { onFinal: (text: string) => void }) {
+export function useSpeechRecognition({
+  onFinal,
+  language = 'en-IN',
+}: {
+  onFinal: (text: string) => void;
+  language?: string;
+}) {
   const [supported, setSupported] = useState(false);
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState('');
   const [error, setError] = useState<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const startedRef = useRef(false);
+  const languageRef = useRef(language);
+  languageRef.current = language;
   const onFinalRef = useRef(onFinal);
   onFinalRef.current = onFinal;
 
@@ -44,7 +53,7 @@ export function useSpeechRecognition({ onFinal }: { onFinal: (text: string) => v
     const rec = new SR();
     rec.continuous = false;
     rec.interimResults = true;
-    rec.lang = 'en-IN';
+    rec.lang = languageRef.current;
 
     rec.onresult = (event) => {
       let interimText = '';
@@ -95,6 +104,7 @@ export function useSpeechRecognition({ onFinal }: { onFinal: (text: string) => v
     const rec = recognitionRef.current;
     if (!rec) return;
     try {
+      rec.lang = languageRef.current;
       rec.start();
       startedRef.current = true;
       setListening(true);
@@ -117,23 +127,37 @@ export function useSpeechRecognition({ onFinal }: { onFinal: (text: string) => v
   return { supported, listening, interim, error, start, stop };
 }
 
+export type SpeakOptions = { voiceURI?: string; rate?: number; lang?: string };
+
 export function useSpeechSynthesis() {
   const [enabled, setEnabled] = useState(false);
   const [speaking, setSpeaking] = useState(false);
 
   const speak = useCallback(
-    (text: string) => {
+    (text: string, options: SpeakOptions = {}) => {
       if (!enabled || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
       try {
         window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = 'en-IN';
-        utterance.rate = 1.02;
-        utterance.pitch = 0.95;
-        utterance.onstart = () => setSpeaking(true);
-        utterance.onend = () => setSpeaking(false);
-        utterance.onerror = () => setSpeaking(false);
-        window.speechSynthesis.speak(utterance);
+        const chunks = splitForSpeech(text);
+        if (chunks.length === 0) return;
+
+        const voices = window.speechSynthesis.getVoices();
+        const voice = options.voiceURI ? voices.find((v) => v.voiceURI === options.voiceURI) : undefined;
+        const lang = options.lang || 'en-IN';
+
+        setSpeaking(true);
+        chunks.forEach((chunk, index) => {
+          const utterance = new SpeechSynthesisUtterance(chunk);
+          utterance.lang = lang;
+          utterance.rate = Math.min(2, Math.max(0.5, options.rate ?? 1.02));
+          utterance.pitch = 0.95;
+          if (voice) utterance.voice = voice;
+          if (index === chunks.length - 1) {
+            utterance.onend = () => setSpeaking(false);
+            utterance.onerror = () => setSpeaking(false);
+          }
+          window.speechSynthesis.speak(utterance);
+        });
       } catch {
         setSpeaking(false);
       }

@@ -1,14 +1,43 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, CircleDashed, Loader2, Mic, MicOff, Repeat, Send, Square, Volume2, VolumeX, XCircle } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Hand,
+  Loader2,
+  Mic,
+  MicOff,
+  Repeat,
+  Send,
+  Settings2,
+  Square,
+  Volume2,
+  VolumeX,
+  XCircle,
+} from 'lucide-react';
 import { useSpeechRecognition, useSpeechSynthesis } from '@/hooks/useSpeech';
+import { startVad, type VadHandle } from '@/lib/voice/vad';
+import {
+  detectSpeechLanguage,
+  isEchoOfSpeech,
+  speechLocaleFor,
+  type VoiceLanguage,
+} from '@/lib/voice/core';
 import type { AgentStep, ChatMessage } from '@/lib/types';
 
 type Props = {
   onJobsChanged: () => void;
   aiStatus: { available: boolean; model: string } | null;
 };
+
+type VoiceSettings = {
+  language: 'auto' | VoiceLanguage;
+  voiceURI: string;
+  rate: number;
+};
+
+const SETTINGS_KEY = 'jarvis.voice.settings.v1';
+const DEFAULT_SETTINGS: VoiceSettings = { language: 'auto', voiceURI: '', rate: 1.02 };
 
 let messageId = 0;
 const nextId = () => `m${Date.now()}-${messageId++}`;
@@ -46,14 +75,65 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [continuous, setContinuous] = useState(false);
+  const [pttHeld, setPttHeld] = useState(false);
   const [requestError, setRequestError] = useState<string | null>(null);
+  const [settings, setSettings] = useState<VoiceSettings>(DEFAULT_SETTINGS);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [level, setLevel] = useState(0);
+  const [vadNote, setVadNote] = useState<string | null>(null);
+
   const scrollRef = useRef<HTMLDivElement>(null);
+  const lastSpokenRef = useRef('');
+  const sendingRef = useRef(false);
+  sendingRef.current = sending;
+  const listeningRef = useRef(false);
+
   const { speak, stop: stopSpeaking, speaking, enabled: ttsEnabled, setEnabled: setTtsEnabled } =
     useSpeechSynthesis();
 
-  const send = async (raw: string) => {
+  // Persisted voice preferences.
+  useEffect(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+      if (stored && typeof stored === 'object') {
+        setSettings({ ...DEFAULT_SETTINGS, ...stored });
+      }
+    } catch {
+      /* ignore malformed settings */
+    }
+  }, []);
+  useEffect(() => {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      /* storage unavailable */
+    }
+  }, [settings]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return undefined;
+    const refresh = () => setVoices(window.speechSynthesis.getVoices());
+    refresh();
+    window.speechSynthesis.addEventListener?.('voiceschanged', refresh);
+    return () => window.speechSynthesis.removeEventListener?.('voiceschanged', refresh);
+  }, []);
+
+  const resolvedLanguage = useMemo<VoiceLanguage>(() => {
+    if (settings.language !== 'auto') return settings.language;
+    return detectSpeechLanguage(lastSpokenRef.current || input);
+  }, [settings.language, input]);
+
+  const send = async (raw: string, { fromVoice = false }: { fromVoice?: boolean } = {}) => {
     const text = raw.trim();
-    if (!text || sending) return;
+    if (!text || sendingRef.current) return;
+
+    // Echo guard: never treat JARVIS' own speaker output as user input.
+    if (fromVoice && isEchoOfSpeech(text, lastSpokenRef.current)) return;
+
+    // Barge-in: a real user utterance interrupts speech immediately.
+    if (speaking) stopSpeaking();
+
     setRequestError(null);
     const userMsg: ChatMessage = { id: nextId(), role: 'user', content: text };
     const nextMessages = [...messages, userMsg];
@@ -75,11 +155,14 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
       }
       setPending((data.pending as Record<string, unknown> | null) ?? null);
       const steps: AgentStep[] | undefined = Array.isArray(data.steps) ? data.steps : undefined;
-      setMessages((prev) => [
-        ...prev,
-        { id: nextId(), role: 'assistant', content: String(data.reply || ''), steps },
-      ]);
-      speak(String(data.reply || ''));
+      const reply = String(data.reply || '');
+      lastSpokenRef.current = reply;
+      setMessages((prev) => [...prev, { id: nextId(), role: 'assistant', content: reply, steps }]);
+      speak(reply, {
+        voiceURI: settings.voiceURI || undefined,
+        rate: settings.rate,
+        lang: speechLocaleFor(detectSpeechLanguage(reply)),
+      });
       if (data.refreshJobs) onJobsChanged();
     } catch (err) {
       setRequestError(err instanceof Error ? err.message : 'JARVIS could not answer.');
@@ -88,16 +171,76 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
     }
   };
 
-  const speech = useSpeechRecognition({ onFinal: (text) => send(text) });
+  const speech = useSpeechRecognition({
+    onFinal: (text) => send(text, { fromVoice: true }),
+    language: speechLocaleFor(resolvedLanguage),
+  });
+  listeningRef.current = speech.listening;
 
-  // Continuous conversation: listen again after JARVIS finishes speaking.
+  // Continuous conversation: keep listening (even while speaking, for barge-in).
   useEffect(() => {
     if (!continuous) return;
-    if (speech.listening || speaking || sending) return;
-    if (speech.error) return;
-    speech.start();
+    if (speech.listening || sending || speech.error) return;
+    const timer = setTimeout(() => speech.start(), speaking ? 400 : 150);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [continuous, speech.listening, speaking, sending, speech.error]);
+  }, [continuous, speech.listening, sending, speaking, speech.error]);
+
+  // Voice activity meter while listening (real VAD over the mic stream).
+  useEffect(() => {
+    if (!speech.listening) {
+      setLevel(0);
+      return undefined;
+    }
+    let handle: VadHandle | null = null;
+    let interval: ReturnType<typeof setInterval> | null = null;
+    let cancelled = false;
+    startVad()
+      .then((vad) => {
+        if (cancelled) {
+          vad.stop();
+          return;
+        }
+        handle = vad;
+        setVadNote(null);
+        interval = setInterval(() => setLevel(vad.getLevel()), 120);
+      })
+      .catch(() => setVadNote('Mic level unavailable (permission denied) - transcription may still work.'));
+    return () => {
+      cancelled = true;
+      if (interval) clearInterval(interval);
+      handle?.stop();
+    };
+  }, [speech.listening]);
+
+  // Push-to-talk: hold the button (or Space outside inputs).
+  useEffect(() => {
+    if (!pttHeld) return undefined;
+    if (!speech.listening) speech.start();
+    if (speaking) stopSpeaking();
+    return () => speech.stop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pttHeld]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if (e.code === 'Space' && !typing && !e.repeat) {
+        e.preventDefault();
+        setPttHeld(true);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setPttHeld(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, []);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
@@ -124,10 +267,19 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
       speech.stop();
       return;
     }
-    // Voice interruption: starting to listen cuts off JARVIS' speech.
     if (speaking) stopSpeaking();
     speech.start();
   };
+
+  const voiceState = speech.listening ? 'listening' : speaking ? 'speaking' : sending ? 'thinking' : 'idle';
+  const stateMeta = {
+    listening: { label: 'Listening', className: 'border-neon-500/40 bg-neon-500/10 text-neon-400' },
+    speaking: { label: 'Speaking', className: 'border-arc-500/40 bg-arc-500/10 text-arc-400' },
+    thinking: { label: 'Processing', className: 'border-amber-500/40 bg-amber-500/10 text-amber-300' },
+    idle: { label: 'Idle', className: 'border-white/10 bg-white/5 text-slate-400' },
+  }[voiceState];
+
+  const englishVoices = voices.filter((v) => /^(en|hi)/i.test(v.lang));
 
   return (
     <section
@@ -150,6 +302,9 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
           </div>
         </div>
         <div className="flex items-center gap-1">
+          <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${stateMeta.className}`} data-testid="voice-state">
+            {stateMeta.label}
+          </span>
           <button
             type="button"
             onClick={() => setTtsEnabled(!ttsEnabled)}
@@ -204,17 +359,23 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
         {speech.listening && (
           <div className="flex items-center gap-2 text-[11px] font-medium text-neon-400">
             <span className="flex items-end gap-0.5" aria-hidden="true">
-              {[0, 1, 2, 3].map((i) => (
+              {[0, 1, 2, 3, 4].map((i) => (
                 <span
                   key={i}
-                  className="h-3 w-1 origin-bottom animate-bar-bounce rounded-full bg-neon-400"
-                  style={{ animationDelay: `${i * 120}ms` }}
+                  className="w-1 origin-bottom rounded-full bg-neon-400 transition-transform"
+                  style={{
+                    height: `${6 + Math.min(18, level * 260 + i * 2)}px`,
+                    transform: `scaleY(${0.5 + Math.min(1, level * 22)})`,
+                    animation: level < 0.01 ? `bar-bounce 1s ease-in-out ${i * 120}ms infinite` : undefined,
+                  }}
                 />
               ))}
             </span>
             Listening{speech.interim ? `: "${speech.interim}"` : '…'}
           </div>
         )}
+
+        {vadNote && <p className="text-[10px] text-slate-600">{vadNote}</p>}
 
         {(speech.error || requestError) && (
           <p role="alert" className="rounded-lg border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
@@ -240,13 +401,48 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
         </div>
       )}
 
+      {/* Voice settings */}
+      {settingsOpen && (
+        <div className="border-t border-white/5 bg-ink-900/60 px-4 py-2.5">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div>
+              <label htmlFor="voice-select" className="field-label">Voice</label>
+              <select
+                id="voice-select"
+                value={settings.voiceURI}
+                onChange={(e) => setSettings((s) => ({ ...s, voiceURI: e.target.value }))}
+                className="field-input !py-1.5 !text-[11px]"
+              >
+                <option value="">System default</option>
+                {englishVoices.map((v) => (
+                  <option key={v.voiceURI} value={v.voiceURI}>
+                    {v.name} ({v.lang})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="voice-rate" className="field-label">Speaking speed: {settings.rate.toFixed(2)}×</label>
+              <input
+                id="voice-rate"
+                type="range"
+                min="0.6"
+                max="1.6"
+                step="0.05"
+                value={settings.rate}
+                onChange={(e) => setSettings((s) => ({ ...s, rate: Number(e.target.value) }))}
+                className="w-full accent-neon-500"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Composer */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          // Read the live DOM value - avoids losing fast input to a stale state closure.
-          const live = String(new FormData(e.currentTarget).get('command') || '');
-          send(live || input);
+          send(input);
         }}
         className="border-t border-white/5 p-3"
       >
@@ -262,6 +458,21 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
             }`}
           >
             <Repeat className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onPointerDown={() => setPttHeld(true)}
+            onPointerUp={() => setPttHeld(false)}
+            onPointerLeave={() => setPttHeld(false)}
+            disabled={!speech.supported}
+            aria-label="Push to talk (hold)"
+            title="Push to talk - hold (or hold Space)"
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition ${
+              pttHeld ? 'bg-amber-400/20 text-amber-300' : 'text-slate-500 hover:bg-white/5 hover:text-slate-300'
+            }`}
+          >
+            <Hand className="h-3.5 w-3.5" />
           </button>
 
           <div className="relative">
@@ -310,17 +521,41 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
             className="field-input flex-1 disabled:opacity-60"
             data-testid="assistant-input"
           />
-          <button
-            type="submit"
-            aria-label="Send command"
-            className="btn-primary h-11 w-11 !rounded-full !px-0"
-          >
+          <button type="submit" aria-label="Send command" className="btn-primary h-11 w-11 !rounded-full !px-0">
             <Send className="h-4 w-4" />
           </button>
         </div>
-        <p className="mt-2 text-center text-[10px] text-slate-600">
-          Voice uses your browser · replies spoken aloud · tools run only in my workspace
-        </p>
+
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-[10px] text-slate-600">
+          <select
+            value={settings.language}
+            onChange={(e) => setSettings((s) => ({ ...s, language: e.target.value as VoiceSettings['language'] }))}
+            aria-label="Voice language"
+            className="rounded-md border border-white/10 bg-ink-900 px-1.5 py-0.5 text-[10px] text-slate-400"
+          >
+            <option value="auto">Auto language</option>
+            <option value="en">English</option>
+            <option value="hi">हिन्दी (Hindi)</option>
+            <option value="hinglish">Hinglish</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen((v) => !v)}
+            aria-label="Voice settings"
+            aria-expanded={settingsOpen}
+            className="inline-flex items-center gap-1 rounded-md border border-white/10 px-1.5 py-0.5 hover:text-slate-300"
+          >
+            <Settings2 className="h-2.5 w-2.5" /> Voice settings
+          </button>
+          <span
+            className="inline-flex cursor-not-allowed items-center gap-1 rounded-md border border-white/5 px-1.5 py-0.5 text-slate-700"
+            title="Wake word is not implemented - use push-to-talk or continuous mode"
+          >
+            Wake word (off)
+          </span>
+          <span>·</span>
+          <span>Voice uses your browser · nothing is recorded</span>
+        </div>
       </form>
     </section>
   );
