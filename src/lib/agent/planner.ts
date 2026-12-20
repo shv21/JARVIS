@@ -163,13 +163,40 @@ export function fallbackPlan(text: string): Plan {
     };
   }
 
+  // "search youtube for X" / "search youtube" -> the site's own search page.
+  const SEARCH_SITES: Record<string, (q: string) => string> = {
+    youtube: (q) => `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`,
+    google: (q) => `https://www.google.com/search?q=${encodeURIComponent(q)}`,
+    github: (q) => `https://github.com/search?q=${encodeURIComponent(q)}&type=repositories`,
+    amazon: (q) => `https://www.amazon.in/s?k=${encodeURIComponent(q)}`,
+    linkedin: (q) => `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(q)}`,
+    stackoverflow: (q) => `https://stackoverflow.com/search?q=${encodeURIComponent(q)}`,
+  };
+  const siteSearch = input.match(/\bsearch\s+(?:on\s+)?(youtube|google|github|amazon|linkedin|stackoverflow)\b(?:\s+for\s+(.+))?/i);
+  if (siteSearch) {
+    const site = siteSearch[1].toLowerCase();
+    const query = (siteSearch[2] || '').trim() || site;
+    const url = SEARCH_SITES[site](query);
+    return {
+      goal,
+      steps: [
+        { tool: 'browser_navigate', args: { url }, description: `Search ${site} for "${query}"` },
+        { tool: 'browser_screenshot', args: {}, description: 'Capture the result page' },
+      ],
+      needsChat: false,
+    };
+  }
+
   const siteMatch = input.match(/\b(?:open|go to|visit|launch)\s+(https?:\/\/\S+|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/\S*)?|[a-z0-9-]+\b)/i);
   if (siteMatch) {
     const raw = siteMatch[1].toLowerCase();
     const url = /^https?:\/\//.test(raw) ? raw : `https://${raw.includes('.') ? raw : `${raw}.com`}`;
     return {
       goal,
-      steps: [{ tool: 'browser_navigate', args: { url }, description: `Open ${url}` }],
+      steps: [
+        { tool: 'browser_navigate', args: { url }, description: `Open ${url}` },
+        { tool: 'browser_screenshot', args: {}, description: 'Capture the page' },
+      ],
       needsChat: false,
     };
   }

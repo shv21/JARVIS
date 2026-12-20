@@ -34,6 +34,9 @@ export async function browserNavigate(url: string) {
   const { page } = await getSession();
   const target = normalizeUrl(url);
   const response = await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 25000 });
+  // JS-heavy pages (YouTube, LinkedIn, …) render after DOMContentLoaded:
+  // let the network settle briefly so extracts/screenshots show real content.
+  await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
   return {
     url: page.url(),
     title: await page.title(),
