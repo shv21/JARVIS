@@ -13,8 +13,7 @@ type Props = {
 let messageId = 0;
 const nextId = () => `m${Date.now()}-${messageId++}`;
 
-const GREETING =
-  "Online. I'm JARVIS - I can manage your jobs, search the web, browse sites, run code and work with files in my workspace. Try \"add job\", \"search for AI jobs in Pune\" or \"create a portfolio website\".";
+const GREETING = 'Hi! How can I help you?';
 
 function StepTimeline({ steps }: { steps: AgentStep[] }) {
   return (
