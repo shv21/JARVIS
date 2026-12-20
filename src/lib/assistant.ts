@@ -500,7 +500,7 @@ async function runUniversalAgent(text: string, history: ChatMessage[], aiUp: boo
   return {
     reply:
       answer ||
-      `I can manage jobs, search the web, browse sites, run code and work with files. My workspace is ${workspaceRoot()}. Try "search for backend jobs in Pune" or "create a folder called notes".`,
+      'Sorry - I didn\u2019t catch that. Could you say it a bit differently?',
     pending: null,
     aiUsed: aiUp,
   };

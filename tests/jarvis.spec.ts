@@ -553,3 +553,23 @@ test.describe('JARVIS task engine (V10)', () => {
     fs.rmSync(path.join(process.env.USERPROFILE || '', 'JARVIS-Workspace', 'ui-task-folder'), { recursive: true, force: true });
   });
 });
+
+test.describe('JARVIS screenshot rendering (V10 polish)', () => {
+  test('shows workspace screenshots inline and blocks path traversal', async ({ page, request }) => {
+    await page.goto('/');
+    const input = page.getByTestId('assistant-input');
+    await input.fill('take a screenshot');
+    await input.press('Enter');
+    await expect(page.getByTestId('conversation')).toContainText('Screenshot saved', { timeout: 45000 });
+
+    const src = await page.locator('img[alt="Screenshot captured by JARVIS"]').last().getAttribute('src');
+    expect(src).toContain('/api/workspace-file?path=');
+
+    const fileRes = await request.get(src as string);
+    expect(fileRes.ok()).toBe(true);
+    expect(fileRes.headers()['content-type']).toContain('image/png');
+
+    const traversal = await request.get('/api/workspace-file?path=../.env');
+    expect(traversal.status()).toBe(404);
+  });
+});

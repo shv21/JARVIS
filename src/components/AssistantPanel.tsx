@@ -44,25 +44,40 @@ const nextId = () => `m${Date.now()}-${messageId++}`;
 
 const GREETING = 'Hi! How can I help you?';
 
+function screenshotPathFrom(output: string): string | null {
+  const match = String(output || '').match(/(\.jarvis[\\/]screenshots[\\/][\w.-]+\.png)/i);
+  return match ? match[1].replace(/\\/g, '/') : null;
+}
+
 function StepTimeline({ steps }: { steps: AgentStep[] }) {
   return (
     <ul className="mt-2 space-y-1" aria-label="Task steps">
-      {steps.map((step) => (
-        <li key={`${step.index}-${step.tool}`} className="flex items-start gap-1.5 text-[11px] leading-relaxed">
-          {step.ok ? (
-            <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-emerald-400" aria-hidden="true" />
-          ) : (
-            <XCircle className="mt-0.5 h-3 w-3 shrink-0 text-red-400" aria-hidden="true" />
-          )}
-          <span className="min-w-0">
-            <span className="font-mono text-[10px] uppercase tracking-wide text-slate-500">{step.tool}</span>{' '}
-            <span className={step.ok ? 'text-slate-300' : 'text-red-300'}>{step.description}</span>
-            {!step.ok && step.output && (
-              <span className="mt-0.5 block break-words text-[10px] text-red-400/80">{step.output.slice(0, 200)}</span>
+      {steps.map((step) => {
+        const shot = screenshotPathFrom(step.output);
+        return (
+          <li key={`${step.index}-${step.tool}`} className="flex items-start gap-1.5 text-[11px] leading-relaxed">
+            {step.ok ? (
+              <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-emerald-400" aria-hidden="true" />
+            ) : (
+              <XCircle className="mt-0.5 h-3 w-3 shrink-0 text-red-400" aria-hidden="true" />
             )}
-          </span>
-        </li>
-      ))}
+            <span className="min-w-0">
+              <span className="font-mono text-[10px] uppercase tracking-wide text-slate-500">{step.tool}</span>{' '}
+              <span className={step.ok ? 'text-slate-300' : 'text-red-300'}>{step.description}</span>
+              {shot && (
+                <img
+                  src={`/api/workspace-file?path=${encodeURIComponent(shot)}`}
+                  alt="Screenshot captured by JARVIS"
+                  className="mt-1 max-h-56 rounded-lg border border-white/10"
+                />
+              )}
+              {!step.ok && step.output && (
+                <span className="mt-0.5 block break-words text-[10px] text-red-400/80">{step.output.slice(0, 200)}</span>
+              )}
+            </span>
+          </li>
+        );
+      })}
     </ul>
   );
 }

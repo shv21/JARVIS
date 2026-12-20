@@ -128,14 +128,6 @@ export function fallbackPlan(text: string): Plan {
     };
   }
 
-  // Screen capture and reading.
-  if (/\bscreenshot\b/i.test(input)) {
-    return { goal, steps: [{ tool: 'desktop_screenshot', args: {}, description: 'Capture the screen' }], needsChat: false };
-  }
-  if (/\b(read|ocr|what.s on)\b.*\b(screen|page)\b/i.test(input) || /\bocr\b/i.test(input)) {
-    return { goal, steps: [{ tool: 'desktop_ocr', args: {}, description: 'Read the screen text' }], needsChat: false };
-  }
-
   // Keyboard input.
   const typeMatch = input.match(/^type\s+["']?(.+?)["']?$/i);
   if (typeMatch) {
@@ -183,10 +175,14 @@ export function fallbackPlan(text: string): Plan {
     linkedin: (q) => `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(q)}`,
     stackoverflow: (q) => `https://stackoverflow.com/search?q=${encodeURIComponent(q)}`,
   };
-  const siteSearch = input.match(/\bsearch\s+(?:on\s+)?(youtube|google|github|amazon|linkedin|stackoverflow)\b(?:\s+for\s+(.+))?/i);
+  const siteSearch =
+    input.match(/\bsearch\s+(?:on\s+)?(youtube|google|github|amazon|linkedin|stackoverflow)\b(?:\s+for\s+(.+))?/i) ||
+    input.match(/\bsearch\s+(?:for\s+)?(.+?)\s+(?:on|in)\s+(youtube|google|github|amazon|linkedin|stackoverflow)\b/i);
   if (siteSearch) {
-    const site = siteSearch[1].toLowerCase();
-    const query = (siteSearch[2] || '').trim() || site;
+    // "search X on google" puts the query first, the site second - normalize both orders.
+    const firstIsSite = /^(youtube|google|github|amazon|linkedin|stackoverflow)$/i.test(siteSearch[1].trim());
+    const site = (firstIsSite ? siteSearch[1] : siteSearch[2]).toLowerCase();
+    const query = (firstIsSite ? siteSearch[2] : siteSearch[1])?.trim() || site;
     const url = SEARCH_SITES[site](query);
     return {
       goal,
@@ -320,6 +316,14 @@ export function fallbackPlan(text: string): Plan {
       steps: [{ tool: 'web_search', args: { query: searchMatch[1].slice(0, 290) }, description: `Search the web for "${searchMatch[1].slice(0, 80)}"` }],
       needsChat: false,
     };
+  }
+
+  // Screen capture and reading (after web intents so "search X and show a screenshot" browses).
+  if (/\bscreenshot\b/i.test(input)) {
+    return { goal, steps: [{ tool: 'desktop_screenshot', args: {}, description: 'Capture the screen' }], needsChat: false };
+  }
+  if (/\b(read|ocr|what.s on)\b.*\b(screen|page)\b/i.test(input) || /\bocr\b/i.test(input)) {
+    return { goal, steps: [{ tool: 'desktop_ocr', args: {}, description: 'Read the screen text' }], needsChat: false };
   }
 
   const readMatch = input.match(/\bread\s+(?:the\s+)?file\s+["']?([^"']+)["']?/i);
