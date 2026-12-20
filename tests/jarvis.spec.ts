@@ -461,3 +461,95 @@ test.describe('JARVIS voice system (V9)', () => {
   });
 });
 
+
+test.describe('JARVIS task engine (V10)', () => {
+  test('runs a multi-step task with dependencies and verifies the result', async ({ request }) => {
+    const create = await request.post('/api/agent-tasks', {
+      data: {
+        plan: {
+          goal: 'E2E multi-step task',
+          steps: [
+            { tool: 'folder_create', args: { path: 'e2e-task-folder' }, description: 'Create folder' },
+            { tool: 'file_write', args: { path: 'e2e-task-folder/note.txt', content: 'hello from the task engine' }, description: 'Write file', dependsOn: [0] },
+            { tool: 'file_read', args: { path: 'e2e-task-folder/note.txt' }, description: 'Read file back', dependsOn: [0, 1] },
+          ],
+        },
+      },
+    });
+    expect(create.ok()).toBe(true);
+    const { task } = await create.json();
+
+    const run = await request.post(`/api/agent-tasks/${task.id}/action`, { data: { action: 'run' } });
+    expect(run.ok()).toBe(true);
+
+    const detail = await (await request.get(`/api/agent-tasks/${task.id}`)).json();
+    expect(detail.task.status).toBe('completed');
+    expect(detail.task.progress).toBe(100);
+    expect(detail.steps.every((s: { status: string }) => s.status === 'done')).toBe(true);
+    expect(detail.steps[2].result).toContain('hello from the task engine');
+
+    fs.rmSync(path.join(process.env.USERPROFILE || '', 'JARVIS-Workspace', 'e2e-task-folder'), { recursive: true, force: true });
+  });
+
+  test('stops for approval and completes after it', async ({ request }) => {
+    const create = await request.post('/api/agent-tasks', {
+      data: {
+        plan: {
+          goal: 'E2E approval task',
+          steps: [
+            { tool: 'folder_create', args: { path: 'e2e-approval' }, description: 'Create folder' },
+            { tool: 'terminal_execute', args: { command: 'node --version' }, description: 'Check node version' },
+          ],
+        },
+      },
+    });
+    const { task } = await create.json();
+
+    await request.post(`/api/agent-tasks/${task.id}/action`, { data: { action: 'run' } });
+    let detail = await (await request.get(`/api/agent-tasks/${task.id}`)).json();
+    expect(detail.task.status).toBe('awaiting_approval');
+
+    await request.post(`/api/agent-tasks/${task.id}/action`, { data: { action: 'approve', stepIndex: 1 } });
+    await request.post(`/api/agent-tasks/${task.id}/action`, { data: { action: 'run' } });
+    detail = await (await request.get(`/api/agent-tasks/${task.id}`)).json();
+    expect(detail.task.status).toBe('completed');
+
+    fs.rmSync(path.join(process.env.USERPROFILE || '', 'JARVIS-Workspace', 'e2e-approval'), { recursive: true, force: true });
+  });
+
+  test('prevents duplicate execution', async ({ request }) => {
+    const create = await request.post('/api/agent-tasks', {
+      data: { plan: { goal: 'E2E duplicate guard', steps: [{ tool: 'window_list', args: {}, description: 'List windows' }] } },
+    });
+    const { task } = await create.json();
+    const first = await request.post(`/api/agent-tasks/${task.id}/action`, { data: { action: 'run' } });
+    expect(first.ok()).toBe(true);
+    const second = await request.post(`/api/agent-tasks/${task.id}/action`, { data: { action: 'run' } });
+    expect(second.status()).toBe(409);
+  });
+
+  test('fails honestly with bounded retries', async ({ request }) => {
+    const create = await request.post('/api/agent-tasks', {
+      data: {
+        plan: {
+          goal: 'E2E failing task',
+          steps: [{ tool: 'file_read', args: { path: 'definitely-missing.txt' }, description: 'Read missing file' }],
+        },
+      },
+    });
+    const { task } = await create.json();
+    await request.post(`/api/agent-tasks/${task.id}/action`, { data: { action: 'run' } });
+    const detail = await (await request.get(`/api/agent-tasks/${task.id}`)).json();
+    expect(detail.task.status).toBe('failed');
+    expect(detail.steps[0].attempts).toBe(3);
+  });
+
+  test('creates a task from the dashboard UI', async ({ page }) => {
+    await page.goto('/');
+    const panel = page.locator('section[aria-label="Task engine"]');
+    await page.getByLabel('Task goal').fill('create a folder called ui-task-folder');
+    await page.getByLabel('Create task').click();
+    await expect(panel).toContainText('ui-task-folder', { timeout: 45000 });
+    fs.rmSync(path.join(process.env.USERPROFILE || '', 'JARVIS-Workspace', 'ui-task-folder'), { recursive: true, force: true });
+  });
+});

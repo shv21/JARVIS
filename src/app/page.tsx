@@ -11,6 +11,7 @@ import { MemoryPanel } from '@/components/MemoryPanel';
 import { AgentPanel } from '@/components/AgentPanel';
 import { ProactivePanel } from '@/components/ProactivePanel';
 import { IntegrationsPanel } from '@/components/IntegrationsPanel';
+import { AgentTaskPanel } from '@/components/AgentTaskPanel';
 import type { JobDTO, StatsDTO } from '@/lib/types';
 
 type Section = 'dashboard' | 'assistant' | 'jobs';
@@ -126,6 +127,7 @@ export default function Page() {
             <AgentPanel />
             <ProactivePanel />
             <IntegrationsPanel />
+            <AgentTaskPanel />
           </div>
 
           <div className="order-1 xl:order-2">

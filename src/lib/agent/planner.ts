@@ -331,6 +331,34 @@ export function fallbackPlan(text: string): Plan {
     };
   }
 
+  // Persistent task engine commands (V10).
+  const taskCreate = input.match(/\b(?:create|run|make)\s+(?:a\s+)?task\s+(?:to\s+|for\s+)?(.+)/i);
+  if (taskCreate) {
+    return {
+      goal,
+      steps: [
+        {
+          tool: 'task_engine',
+          args: { action: 'create', goal: taskCreate[1].trim() },
+          description: `Create and run task: ${taskCreate[1].trim().slice(0, 80)}`,
+        },
+      ],
+      needsChat: false,
+    };
+  }
+  if (/\b(agent\s+tasks?|running tasks?|task engine|planned tasks?)\b/i.test(input)) {
+    return { goal, steps: [{ tool: 'task_engine', args: { action: 'list' }, description: 'List agent tasks' }], needsChat: false };
+  }
+  const taskControl = input.match(/\b(pause|resume|cancel)\s+(?:my\s+|the\s+)?task\b/i);
+  if (taskControl) {
+    const action = taskControl[1].toLowerCase() === 'cancel' ? 'cancel' : taskControl[1].toLowerCase() === 'pause' ? 'pause' : 'resume';
+    return {
+      goal,
+      steps: [{ tool: 'task_engine', args: { action }, description: `${taskControl[1]} the latest task` }],
+      needsChat: false,
+    };
+  }
+
   // Proactive assistant commands (V7).
   const remindMatch = input.match(/\bremind me (?:to|about)\s+(.+)/i);
   if (remindMatch) {

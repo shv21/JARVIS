@@ -174,6 +174,35 @@ on: slam the mouse into a screen corner to abort any runaway action.
 closing windows always require your approval; the app never executes arbitrary
 shell strings from the model.
 
+## Task engine (V10)
+
+`src/lib/agent/taskEngine/` turns natural-language goals into persistent,
+resumable executions:
+
+- **Plan** - goals are decomposed with the existing V2 planner (LLM JSON plan,
+  deterministic fallback) into up to 12 validated tool steps.
+- **Persist** - `AgentTask` + `AgentTaskStep` rows store the plan, per-step
+  status, attempts, results and errors. Execution survives page refreshes and
+  backend restarts; a restart never re-runs completed steps (checkpoints).
+- **Execute** - steps run respecting `dependsOn` dependencies (independent
+  steps run in parallel, max 2), with atomic task claiming (no duplicate
+  execution), bounded retries (3 attempts per step), loop guards and timeouts.
+- **Approve** - three permission tiers: 1 automatic, 2 ask before execution,
+  3 explicit confirmation every time (irreversible deletes). A step needing
+  approval pauses the task in `awaiting_approval`; approvals are single-use.
+- **Control** - run, pause, resume, retry, cancel from the Task Engine
+  dashboard (progress bar, per-step logs, status tabs) or by voice:
+  "create a task to …", "show my agent tasks", "pause my task", "resume my task",
+  "cancel my task".
+- **Recover** - the V7 scheduler flips tasks stuck in `running` after a crash
+  back to `paused` so you can inspect and resume them.
+- **Notify** - completion, failure and approval requests land in the V7
+  notification feed (and are spoken when voice replies are on).
+
+Honest limits: execution runs inside the JARVIS server process (no separate
+worker); a request that is interrupted mid-run leaves the task resumable, and
+parallelism is capped to protect a 16 GB machine.
+
 ## Voice system (V9)
 
 The voice layer is modular (`src/lib/voice/` + `src/hooks/useSpeech.ts`):

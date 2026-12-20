@@ -206,3 +206,41 @@ model IntegrationAccount {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 }
+
+model AgentTask {
+  id          String    @id @default(cuid())
+  goal        String
+  status      String    @default("pending") // pending | running | paused | awaiting_approval | completed | failed | cancelled
+  plan        String    @default("{}")
+  progress    Int       @default(0)
+  error       String?
+  source      String    @default("manual") // manual | assistant | voice
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  steps       AgentTaskStep[]
+
+  @@index([status])
+}
+
+model AgentTaskStep {
+  id          String    @id @default(cuid())
+  taskId      String
+  index       Int
+  tool        String
+  args        String    @default("{}")
+  description String
+  dependsOn   String    @default("[]")
+  status      String    @default("pending") // pending | running | done | failed | skipped
+  result      String?
+  error       String?
+  attempts    Int       @default(0)
+  approved    Boolean   @default(false)
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  task        AgentTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, index])
+  @@index([taskId])
+}

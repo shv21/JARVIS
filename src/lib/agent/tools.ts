@@ -173,6 +173,11 @@ export const agentToolArgs = {
     content: z.string().max(5000).optional(),
     parentPageId: z.string().trim().max(200).optional(),
   }),
+  task_engine: z.object({
+    action: z.enum(['create', 'list', 'status', 'run', 'pause', 'resume', 'cancel']),
+    goal: z.string().trim().max(500).optional(),
+    taskId: z.string().trim().max(40).optional(),
+  }),
 };
 
 export type AgentToolName = keyof typeof agentToolArgs;
@@ -225,6 +230,7 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   github: 'GitHub data and actions. Args: action (repos|repo|issues|pulls|commits|create_issue|activity), owner, repo (owner/name), state, title, body, limit?. Creating issues needs approval.',
   telegram: 'Telegram bot: send notifications or read updates. Args: action (send|updates|me|set_webhook), chatId, text, url, limit?. Sending needs approval.',
   notion: 'Notion pages. Args: action (search|read|create_page), query, pageId, title, content, parentPageId?. Creating pages needs approval.',
+  task_engine: 'Plan and execute complex multi-step tasks persistently (survives restarts, supports approvals). Args: action (create|list|status|run|pause|resume|cancel), goal (for create), taskId?.',
 };
 
 export const AGENT_TOOL_CATALOG = (Object.keys(agentToolArgs) as AgentToolName[])
@@ -901,6 +907,86 @@ async function executeAgentToolImpl(name: AgentToolName, args: Record<string, un
       const result = await runIntegrationTool(name, args as Record<string, unknown>);
       if (!result.ok) throw new Error(result.output);
       return { ok: true, output: result.output, data: result.data };
+    }
+    case 'task_engine': {
+      // Lazy import keeps the tool registry free of circular dependencies.
+      const service = await import('./taskEngine/service');
+      const { runTask } = await import('./taskEngine/runner');
+      const action = String(args.action);
+
+      const resolveTaskId = async (): Promise<string> => {
+        if (args.taskId) return String(args.taskId);
+        const wanted =
+          action === 'pause'
+            ? ['running']
+            : action === 'resume' || action === 'run'
+              ? ['paused', 'awaiting_approval', 'pending']
+              : ['running', 'awaiting_approval', 'paused'];
+        const latest = await prisma.agentTask.findFirst({
+          where: { status: { in: wanted } },
+          orderBy: { updatedAt: 'desc' },
+        });
+        if (!latest) throw new Error(`No ${wanted.join('/')} task found.`);
+        return latest.id;
+      };
+
+      if (action === 'create') {
+        if (!args.goal) throw new Error('Tell me what the task should do.');
+        const created = await service.createTaskFromGoal(String(args.goal), 'assistant');
+        if (!created.task) {
+          return {
+            ok: false,
+            output: 'I could not turn that into executable steps - try phrasing it as an action.',
+          };
+        }
+        const lines = [`Created task ${created.task.id} (${created.task.status}) with ${created.task.counts.total} steps.`];
+        if (created.task.status === 'pending') {
+          const report = await runTask(created.task.id);
+          lines.push(`Ran it: ${report.status} (${report.executed} steps done${report.failed ? `, ${report.failed} failed` : ''}).`);
+        } else {
+          lines.push('It needs approval before running - open the Task Engine panel to approve and run it.');
+        }
+        return { ok: true, output: lines.join('\n'), data: { task: created.task } };
+      }
+      if (action === 'list') {
+        const items = await service.listTasks({});
+        return {
+          ok: true,
+          output: items.length
+            ? items.map((t) => `- [${t.status}] ${t.goal.slice(0, 80)} (${t.progress}%, ${t.counts.done}/${t.counts.total})`).join('\n')
+            : 'No tasks yet.',
+          data: items,
+        };
+      }
+      if (action === 'status') {
+        const detail = await service.getTaskDetail(await resolveTaskId());
+        if (!detail) throw new Error('Task not found.');
+        return {
+          ok: true,
+          output: `Task "${detail.task.goal}" - ${detail.task.status}, ${detail.task.progress}%\n${detail.steps
+            .map((s) => `- [${s.status}] ${s.description}${s.error ? ` (${s.error.slice(0, 80)})` : ''}`)
+            .join('\n')}`,
+          data: detail,
+        };
+      }
+      if (action === 'run' || action === 'resume') {
+        const id = await resolveTaskId();
+        const report = await runTask(id);
+        return {
+          ok: report.status !== 'failed',
+          output: `Task ${id}: ${report.status} (${report.executed} steps done${report.failed ? `, ${report.failed} failed` : ''})${report.pendingApproval ? ` - waiting for approval on step ${report.pendingApproval.stepIndex}` : ''}.`,
+          data: report,
+        };
+      }
+      if (action === 'pause') {
+        const detail = await service.pauseTask(await resolveTaskId());
+        return { ok: true, output: `Paused task ${detail?.task.id}.`, data: detail };
+      }
+      if (action === 'cancel') {
+        const detail = await service.cancelTask(await resolveTaskId());
+        return { ok: true, output: `Cancelled task ${detail?.task.id}.`, data: detail };
+      }
+      throw new Error(`Unknown task engine action "${action}".`);
     }
     default:
       throw new Error(`Tool "${name}" is not implemented.`);

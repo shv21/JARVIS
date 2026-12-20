@@ -4,6 +4,7 @@ import { notify } from './notifications';
 import { nextOccurrence } from './naturalTime';
 import { computeNextRun, recordMonitorFailure, runMonitor } from './monitors';
 import { generateBriefing } from './briefing';
+import { recoverInterruptedTasks } from '../agent/taskEngine/runner';
 
 /**
  * Persistent background scheduler.
@@ -226,6 +227,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 export async function tick({ limit = 5 }: { limit?: number } = {}) {
   await enqueueDueMonitors();
   await scanProactive();
+  // Tasks interrupted by a restart go back to "paused" for the user to resume.
+  await recoverInterruptedTasks().catch(() => {});
 
   const now = new Date();
   const due = await prisma.scheduledRun.findMany({
