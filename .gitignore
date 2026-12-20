@@ -30,3 +30,5 @@ prisma/test.db-journal
 *.pem
 npm-debug.log*
 .env.*
+prisma/*.backup-*
+prisma/dev.db.*
