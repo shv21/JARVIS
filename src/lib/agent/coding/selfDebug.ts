@@ -49,12 +49,18 @@ export async function runSelfDebug({
   let finalOutput = '';
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    const run = await runCommand(command, { timeoutMs: 180000, cwdRel: projectPath });
+    const run = await runCommand(command, { timeoutMs: 600000, cwdRel: projectPath });
     finalOutput = `$ ${command}\n${run.stdout}${run.stderr ? `\n[stderr]\n${run.stderr}` : ''}\n[exit ${run.exitCode}${run.timedOut ? ', timed out' : ''}]`;
 
     if (run.ok) {
       attempts.push({ attempt, command, ok: true, exitCode: run.exitCode, output: finalOutput.slice(0, 4000), fixes: [] });
       return { ok: true, attempts, finalOutput };
+    }
+
+    // A timeout is not a code error - retrying with model patches would be wrong.
+    if (run.timedOut) {
+      attempts.push({ attempt, command, ok: false, exitCode: run.exitCode, output: finalOutput.slice(0, 4000), fixes: [] });
+      return { ok: false, attempts, finalOutput, note: 'The command timed out (10 min limit). It may still be a slow build rather than a bug.' };
     }
 
     const fixes: DebugFix[] = [];

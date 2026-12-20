@@ -156,9 +156,20 @@ export function fallbackPlan(text: string): Plan {
   // Start a dev server in the background.
   const serverMatch = input.match(/\bstart\s+(?:the\s+)?(?:dev(?:elopment)?\s+)?server\b/i);
   if (serverMatch) {
+    const portMatch = input.match(/\bport\s+(\d{2,5})\b/i);
+    const projectMatch = input.match(/\b(?:for|in|of)\s+([\w.-]+)\b/i);
     return {
       goal,
-      steps: [{ tool: 'dev_server_start', args: { command: 'npm run dev' }, description: 'Start the development server' }],
+      steps: [
+        {
+          tool: 'dev_server_start',
+          args: {
+            command: `npm run dev${portMatch ? ` -- -p ${portMatch[1]}` : ''}`,
+            ...(projectMatch ? { projectPath: projectMatch[1] } : {}),
+          },
+          description: `Start the development server${portMatch ? ` on port ${portMatch[1]}` : ''}`,
+        },
+      ],
       needsChat: false,
     };
   }
@@ -295,6 +306,40 @@ export function fallbackPlan(text: string): Plan {
           tool: 'memory_save',
           args: { key: fact.slice(0, 60), value: fact.slice(0, 2000), category: 'context' },
           description: `Remember: ${fact.slice(0, 80)}`,
+        },
+      ],
+      needsChat: false,
+    };
+  }
+
+  // Install dependencies (runs in the project folder when one is named).
+  if (/\b(npm install|install)\b.*\b(dependenc|packages?|modules?|deps|dependencies)\b/i.test(input) || /\bnpm install\b/i.test(input)) {
+    const project = input.match(/\b(?:for|in)\s+([\w.-]+)\b/i)?.[1];
+    return {
+      goal,
+      steps: [
+        {
+          tool: 'terminal_execute',
+          args: { command: 'npm install', ...(project ? { projectPath: project } : {}) },
+          description: `Install dependencies${project ? ` in ${project}` : ''}`,
+        },
+      ],
+      needsChat: false,
+    };
+  }
+
+  // Run build / tests / lint through the self-debug loop.
+  const checkMatch = input.match(/\b(run|check|verify)\b.*\b(build|tests?|lint)\b/i);
+  if (checkMatch) {
+    const kind = /test/i.test(checkMatch[2]) ? 'test' : /lint/i.test(checkMatch[2]) ? 'lint' : 'build';
+    const project = input.match(/\b(?:for|in)\s+([\w.-]+)\b/i)?.[1];
+    return {
+      goal,
+      steps: [
+        {
+          tool: 'self_debug',
+          args: { command: `npm run ${kind}`, ...(project ? { projectPath: project } : {}) },
+          description: `Run npm run ${kind}${project ? ` in ${project}` : ''}`,
         },
       ],
       needsChat: false,

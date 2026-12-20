@@ -82,7 +82,8 @@ Available actions and args:
 - update_status: {"companyOrTitle": string from the user, "status": one of saved|applied|interview|offer|rejected|withdrawn}
 - delete_job: {"companyOrTitle": string}
 - find_pending: {}
-- smalltalk: {"topic": string} (anything else, including greetings and questions)
+- smalltalk: {"topic": string} (anything else, including greetings, questions and general/coding tasks)
+Use update_status or delete_job ONLY when the message is about a tracked job application. Coding or general tasks are smalltalk.
 Return JSON only: {"intent":"...", "args":{...}}`;
 
 function mergeSlots(current: AddJobSlots, incoming: AddJobSlots): AddJobSlots {
@@ -359,7 +360,7 @@ async function startIntent(text: string, history: ChatMessage[], aiUp: boolean):
       }
       const matches = await resolveJobForCommand(hint);
       if (matches.length === 0) {
-        return { reply: `I couldn't find a job matching "${hint}". Say "show my jobs" to see what's stored.`, pending: null, aiUsed: aiUp };
+        return runUniversalAgent(text, history, aiUp);
       }
       if (matches.length > 1) {
         return {
@@ -383,7 +384,7 @@ async function startIntent(text: string, history: ChatMessage[], aiUp: boolean):
       const hint = String(args.companyOrTitle || args.company || args.title || '').trim();
       const matches = await resolveJobForCommand(hint);
       if (matches.length === 0) {
-        return { reply: `I couldn't find a job matching "${hint}".`, pending: null, aiUsed: aiUp };
+        return runUniversalAgent(text, history, aiUp);
       }
       if (matches.length > 1) {
         return {
@@ -400,22 +401,26 @@ async function startIntent(text: string, history: ChatMessage[], aiUp: boolean):
       };
     }
     default: {
-      // Universal agent: plan and execute with tools when the request isn't job-specific.
-      const plan = await createPlan(text, history, aiUp);
-      if (plan.steps.length > 0) {
-        const run = await runPlan(plan);
-        return planRunToReply(plan, run, aiUp);
-      }
-      const answer = await chatAnswer(text, history, aiUp);
-      return {
-        reply:
-          answer ||
-          `I can manage jobs, search the web, browse sites, run code and work with files. My workspace is ${workspaceRoot()}. Try "search for backend jobs in Pune" or "create a folder called notes".`,
-        pending: null,
-        aiUsed: aiUp,
-      };
+      return runUniversalAgent(text, history, aiUp);
     }
   }
+}
+
+async function runUniversalAgent(text: string, history: ChatMessage[], aiUp: boolean): Promise<AssistantReply> {
+  // Universal agent: plan and execute with tools when the request isn't job-specific.
+  const plan = await createPlan(text, history, aiUp);
+  if (plan.steps.length > 0) {
+    const run = await runPlan(plan);
+    return planRunToReply(plan, run, aiUp);
+  }
+  const answer = await chatAnswer(text, history, aiUp);
+  return {
+    reply:
+      answer ||
+      `I can manage jobs, search the web, browse sites, run code and work with files. My workspace is ${workspaceRoot()}. Try "search for backend jobs in Pune" or "create a folder called notes".`,
+    pending: null,
+    aiUsed: aiUp,
+  };
 }
 
 function planRunToReply(plan: Plan, run: PlanRun, aiUp: boolean): AssistantReply {

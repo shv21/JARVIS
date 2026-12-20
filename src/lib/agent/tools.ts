@@ -47,7 +47,10 @@ export const agentToolArgs = {
     name: z.string().trim().min(1).max(80),
     template: z.enum(['portfolio', 'static', 'node-cli', 'next-app', 'react-app', 'express-api', 'fastapi']),
   }),
-  terminal_execute: z.object({ command: z.string().trim().min(1).max(500) }),
+  terminal_execute: z.object({
+    command: z.string().trim().min(1).max(500),
+    projectPath: z.string().trim().max(300).optional(),
+  }),
   job_management: z.object({
     action: z.enum(['add', 'list', 'update', 'delete', 'statistics', 'followups']),
     args: z.record(z.unknown()).optional(),
@@ -114,7 +117,7 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   file_rename: 'Rename/move a file inside the workspace. Args: from, to.',
   code_execute: 'Run a code snippet in the workspace and return its output. Args: language (javascript|typescript|python|go|rust), code.',
   project_create: 'Scaffold a starter project. Args: name, template (portfolio|node-cli|static).',
-  terminal_execute: 'Run an allowlisted terminal command in the workspace (e.g. npm install, node script.js). Args: command.',
+  terminal_execute: 'Run an allowlisted terminal command (e.g. npm install, node script.js), optionally inside a project folder. Args: command, projectPath?.',
   job_management: 'Manage tracked jobs. Args: action (add|list|update|delete|statistics|followups), args.',
   memory_save: 'Remember a durable fact about the user or a project. Args: key, value, category?.',
   memory_search: 'Look up remembered facts. Args: query?.',
@@ -414,10 +417,13 @@ async function executeAgentToolImpl(name: AgentToolName, args: Record<string, un
       return createProject(String(args.name), String(args.template));
     }
     case 'terminal_execute': {
-      const result = await runCommand(String(args.command));
+      const result = await runCommand(String(args.command), {
+        cwdRel: args.projectPath ? String(args.projectPath) : undefined,
+        timeoutMs: 300000,
+      });
       return {
         ok: result.ok,
-        output: `$ ${args.command}\n${result.stdout}${result.stderr ? `\n[stderr]\n${result.stderr}` : ''}\n[exit ${result.exitCode}${result.timedOut ? ', timed out' : ''}]`,
+        output: `$ ${args.command}${args.projectPath ? ` (in ${args.projectPath})` : ''}\n${result.stdout}${result.stderr ? `\n[stderr]\n${result.stderr}` : ''}\n[exit ${result.exitCode}${result.timedOut ? ', timed out' : ''}]`,
         data: { exitCode: result.exitCode },
       };
     }
