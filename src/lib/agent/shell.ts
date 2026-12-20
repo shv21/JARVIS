@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
-import { ensureWorkspace, workspaceRoot } from './workspace';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ensureWorkspace, resolveInsideWorkspace, relativeToWorkspace, workspaceRoot } from './workspace';
 
 /**
  * Restricted command runner.
@@ -88,6 +90,15 @@ export type CommandResult = {
   timedOut: boolean;
 };
 
+function resolveSpawn(bin: string, args: string[]): [string, string[]] {
+  const isWin = process.platform === 'win32';
+  const shim = isWin ? WINDOWS_SHIMS[bin] : undefined;
+  if (shim) {
+    return [process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', [shim, ...args].join(' ')]];
+  }
+  return [bin, args];
+}
+
 export async function runCommand(
   command: string,
   { timeoutMs = 60000, maxOutput = 20000 }: { timeoutMs?: number; maxOutput?: number } = {}
@@ -99,12 +110,7 @@ export async function runCommand(
 
   await ensureWorkspace();
   const cwd = workspaceRoot();
-  const isWin = process.platform === 'win32';
-  const shim = isWin ? WINDOWS_SHIMS[validation.bin] : undefined;
-
-  const [exe, args]: [string, string[]] = shim
-    ? [process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', [shim, ...validation.args].join(' ')]]
-    : [validation.bin, validation.args];
+  const [exe, args] = resolveSpawn(validation.bin, validation.args);
 
   return new Promise<CommandResult>((resolve) => {
     let stdout = '';
@@ -139,4 +145,43 @@ export async function runCommand(
       });
     });
   });
+}
+
+export type BackgroundStart =
+  | { ok: true; pid: number; logPath: string; command: string }
+  | { ok: false; error: string };
+
+/**
+ * Start a long-running process (e.g. a dev server) detached, with its output
+ * captured to a log inside the workspace. Returns immediately with the PID.
+ */
+export async function startBackgroundCommand(
+  command: string,
+  { projectPath = '.' }: { projectPath?: string } = {}
+): Promise<BackgroundStart> {
+  const validation = validateCommand(command);
+  if (!validation.ok) return { ok: false, error: validation.reason };
+
+  const cwd = resolveInsideWorkspace(projectPath);
+  await fs.promises.mkdir(cwd, { recursive: true });
+  const logDir = path.join(workspaceRoot(), '.jarvis', 'logs');
+  await fs.promises.mkdir(logDir, { recursive: true });
+  const logFile = path.join(logDir, `dev-${Date.now()}.log`);
+
+  try {
+    const fd = fs.openSync(logFile, 'a');
+    const [exe, args] = resolveSpawn(validation.bin, validation.args);
+    const child = spawn(exe, args, {
+      cwd,
+      shell: false,
+      detached: true,
+      windowsHide: true,
+      stdio: ['ignore', fd, fd],
+    });
+    child.unref();
+    fs.closeSync(fd);
+    return { ok: true, pid: child.pid ?? -1, logPath: relativeToWorkspace(logFile), command };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Could not start the process.' };
+  }
 }

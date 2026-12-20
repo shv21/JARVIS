@@ -151,3 +151,21 @@ test('reports where workspace files live', async ({ page }) => {
 
   fs.rmSync(path.join(process.env.USERPROFILE || '', 'JARVIS-Workspace', 'Where Test'), { recursive: true, force: true });
 });
+
+test.describe('JARVIS desktop automation (safe actions)', () => {
+  test('captures a screenshot into the workspace', async ({ page }) => {
+    await page.goto('/');
+    const input = page.getByTestId('assistant-input');
+    await input.fill('take a screenshot');
+    await input.press('Enter');
+    await expect(page.getByTestId('conversation')).toContainText('Screenshot saved', { timeout: 45000 });
+  });
+
+  test('lists open windows', async ({ page }) => {
+    await page.goto('/');
+    const input = page.getByTestId('assistant-input');
+    await input.fill('list open windows');
+    await input.press('Enter');
+    await expect(page.getByTestId('conversation')).toContainText('window_list', { timeout: 45000 });
+  });
+});

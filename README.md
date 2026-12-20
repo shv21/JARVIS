@@ -56,6 +56,7 @@ named tool with arguments that are validated by Zod before execution.
 ## Prerequisites
 
 - Node.js >= 20
+- Python 3.10+ (for desktop automation on Windows)
 - [Ollama](https://ollama.com) (optional but recommended) with a model pulled:
   ```bash
   ollama pull qwen2.5-coder:7b
@@ -106,6 +107,13 @@ npm run build && npm start
 | `project_create` | Scaffold `portfolio`, `static` or `node-cli` projects | safe |
 | `job_management` | add/list/update/delete/statistics/followups | confirm for delete |
 | `memory_save` / `memory_search` | Long-term memory | safe (secrets refused) |
+| `app_open` / `app_close` | Launch / close desktop apps | close = confirm |
+| `window_list` / `window_switch` | Inspect / focus windows | safe |
+| `desktop_type` / `desktop_keys` / `desktop_click` | Real keyboard & mouse input | confirm |
+| `desktop_scroll` | Mouse wheel | safe |
+| `desktop_screenshot` / `desktop_ocr` | Screen capture + Windows OCR | safe |
+| `open_project` | Open a workspace project in VS Code / Explorer | safe |
+| `dev_server_start` | Start a dev server detached with a log file | confirm |
 
 All file operations are sandboxed to the JARVIS workspace
 (`%USERPROFILE%\JARVIS-Workspace` by default). Every tool execution is logged to the
@@ -122,6 +130,41 @@ All file operations are sandboxed to the JARVIS workspace
 - **Memory refuses secrets** (passwords, API keys, tokens, private keys, DB URLs).
 - **Action logs** for every tool call.
 - Web content is untrusted input and is clearly delimited when shown to the model.
+
+## Desktop automation (Windows)
+
+JARVIS can control the Windows desktop through a small Python helper
+(`scripts/desktop_helper.py`) that exposes a fixed set of actions:
+
+```bash
+python -m pip install pyautogui pywinauto pillow winocr
+```
+
+| You say | What happens |
+| --- | --- |
+| "Open VS Code." | Resolves the Start Menu shortcut and launches it |
+| "Open Chrome." / "Open Notepad." | Start Menu match, or a curated system executable |
+| "Open my portfolio project." | Opens the workspace project in VS Code (Explorer if `code` is missing) |
+| "Switch to the browser." | Focuses the matching window |
+| "Close the current application." | Closes the focused window (needs approval) |
+| "Type hello world." / "Press ctrl+s." | Real keyboard input into the focused window (needs approval) |
+| "Take a screenshot." | Full-screen PNG saved under `.jarvis/screenshots` |
+| "Read the screen." | Windows OCR over the latest screenshot |
+| "Start the development server." | Runs it detached, logs to `.jarvis/logs` |
+
+**Visual understanding:** the OCR step extracts text from the screen - that is
+not equivalent to full visual understanding. For richer screen understanding,
+point a vision-capable Ollama model at `OLLAMA_VISION_MODEL` in a future
+extension; the architecture keeps the capture step separate from the analysis
+step so it can be added without changing tools.
+
+**Windows permissions:** the first desktop action may trigger a UAC prompt or the
+"allow access" dialog for screen capture; grant it once. pyautogui's fail-safe is
+on: slam the mouse into a screen corner to abort any runaway action.
+
+**Security limits:** only the helper's named actions exist; typing, clicking and
+closing windows always require your approval; the app never executes arbitrary
+shell strings from the model.
 
 ## Using JARVIS
 

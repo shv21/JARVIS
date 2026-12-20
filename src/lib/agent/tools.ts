@@ -5,7 +5,8 @@ import { spawn } from 'node:child_process';
 import { prisma } from '../db';
 import { executeTool as executeJobTool } from '../tools';
 import { ensureWorkspace, relativeToWorkspace, resolveInsideWorkspace, workspaceRoot } from './workspace';
-import { runCommand } from './shell';
+import { runCommand, startBackgroundCommand } from './shell';
+import { callDesktopHelper } from './desktop';
 import {
   browserClick,
   browserExtract,
@@ -51,6 +52,21 @@ export const agentToolArgs = {
     category: z.enum(['preference', 'project', 'decision', 'context', 'general']).optional(),
   }),
   memory_search: z.object({ query: z.string().trim().max(100).optional() }),
+  app_open: z.object({ name: z.string().trim().min(1).max(120) }),
+  app_close: z.object({ name: z.string().trim().max(120).optional() }),
+  window_list: z.object({}),
+  window_switch: z.object({ title: z.string().trim().min(1).max(160) }),
+  desktop_type: z.object({ text: z.string().min(1).max(2000) }),
+  desktop_keys: z.object({ keys: z.array(z.string().trim().min(1).max(30)).min(1).max(4) }),
+  desktop_click: z.object({ x: z.coerce.number().int().min(0).max(10000), y: z.coerce.number().int().min(0).max(10000) }),
+  desktop_scroll: z.object({ amount: z.coerce.number().int().min(-50).max(50) }),
+  desktop_screenshot: z.object({}),
+  desktop_ocr: z.object({ imagePath: z.string().trim().max(500).optional() }),
+  open_project: z.object({ name: z.string().trim().min(1).max(120) }),
+  dev_server_start: z.object({
+    command: z.string().trim().min(1).max(300),
+    projectPath: z.string().trim().max(300).optional(),
+  }),
 };
 
 export type AgentToolName = keyof typeof agentToolArgs;
@@ -73,6 +89,18 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   job_management: 'Manage tracked jobs. Args: action (add|list|update|delete|statistics|followups), args.',
   memory_save: 'Remember a durable fact about the user or a project. Args: key, value, category?.',
   memory_search: 'Look up remembered facts. Args: query?.',
+  app_open: 'Open a desktop application by name (e.g. "Visual Studio Code", "Google Chrome"). Args: name.',
+  app_close: 'Close a running application window by name (closes the focused window when name is omitted). Args: name?.',
+  window_list: 'List visible windows on the desktop. Args: none.',
+  window_switch: 'Bring a window to the front by (partial) title. Args: title.',
+  desktop_type: 'Type text into the focused window using real keyboard input. Args: text.',
+  desktop_keys: 'Press a key or shortcut in the focused window, e.g. ["ctrl","s"] or ["enter"]. Args: keys.',
+  desktop_click: 'Click at screen coordinates (left click). Args: x, y.',
+  desktop_scroll: 'Scroll the mouse wheel in the focused window (positive = up). Args: amount.',
+  desktop_screenshot: 'Capture the whole screen to a PNG in the workspace. Args: none.',
+  desktop_ocr: 'Read text from a screenshot using Windows OCR (not full visual understanding). Args: imagePath?.',
+  open_project: 'Open a project folder from the workspace in VS Code (or Explorer). Args: name.',
+  dev_server_start: 'Start a long-running process such as a dev server in the background and return its PID and log path. Args: command, projectPath?.',
 };
 
 export const AGENT_TOOL_CATALOG = (Object.keys(agentToolArgs) as AgentToolName[])
@@ -80,7 +108,9 @@ export const AGENT_TOOL_CATALOG = (Object.keys(agentToolArgs) as AgentToolName[]
   .join('\n');
 
 export function permissionFor(name: AgentToolName, args: Record<string, unknown>): PermissionLevel {
-  if (name === 'terminal_execute' || name === 'code_execute') return 'confirm';
+  if (name === 'terminal_execute' || name === 'code_execute' || name === 'dev_server_start') return 'confirm';
+  if (name === 'app_close') return 'confirm';
+  if (name === 'desktop_type' || name === 'desktop_keys' || name === 'desktop_click') return 'confirm';
   if (name === 'browser_click' && clickLooksSensitive(String(args.selector || ''))) return 'confirm';
   if (name === 'job_management' && args.action === 'delete') return 'confirm';
   return 'safe';
@@ -368,6 +398,105 @@ async function executeAgentToolImpl(name: AgentToolName, args: Record<string, un
         ok: true,
         output: list.length ? list.map((m) => `- ${m.key}: ${m.value}`).join('\n') : 'No memories found.',
         data: list,
+      };
+    }
+    case 'app_open': {
+      const res = await callDesktopHelper('open_app', { name: String(args.name) });
+      if (!res.ok) throw new Error(String(res.error || 'Could not open that app.'));
+      return { ok: true, output: `Opened ${res.opened}.`, data: res };
+    }
+    case 'app_close': {
+      const res = args.name
+        ? await callDesktopHelper('close_window', { title: String(args.name) })
+        : await callDesktopHelper('close_active');
+      if (!res.ok) throw new Error(String(res.error || 'Could not close that app.'));
+      return { ok: true, output: `Closed window: ${res.closed}.`, data: res };
+    }
+    case 'window_list': {
+      const res = await callDesktopHelper('list_windows');
+      if (!res.ok) throw new Error(String(res.error || 'Could not list windows.'));
+      const windows = (res.windows as Array<{ title: string }>) || [];
+      return { ok: true, output: windows.map((w) => `- ${w.title}`).join('\n') || 'No visible windows.', data: res };
+    }
+    case 'window_switch': {
+      const res = await callDesktopHelper('switch_window', { title: String(args.title) });
+      if (!res.ok) throw new Error(String(res.error || 'Could not switch windows.'));
+      return { ok: true, output: `Switched to: ${res.switchedTo}.`, data: res };
+    }
+    case 'desktop_type': {
+      const res = await callDesktopHelper('type_text', { text: String(args.text) });
+      if (!res.ok) throw new Error(String(res.error || 'Could not type.'));
+      return { ok: true, output: `Typed ${res.typed} characters into the focused window.`, data: res };
+    }
+    case 'desktop_keys': {
+      const res = await callDesktopHelper('press_keys', { keys: args.keys });
+      if (!res.ok) throw new Error(String(res.error || 'Could not press keys.'));
+      return { ok: true, output: `Pressed ${(args.keys as string[]).join('+')}.`, data: res };
+    }
+    case 'desktop_click': {
+      const res = await callDesktopHelper('click', { x: args.x, y: args.y });
+      if (!res.ok) throw new Error(String(res.error || 'Could not click.'));
+      return { ok: true, output: `Clicked at (${args.x}, ${args.y}).`, data: res };
+    }
+    case 'desktop_scroll': {
+      const res = await callDesktopHelper('scroll', { amount: args.amount });
+      if (!res.ok) throw new Error(String(res.error || 'Could not scroll.'));
+      return { ok: true, output: `Scrolled by ${args.amount}.`, data: res };
+    }
+    case 'desktop_screenshot': {
+      await ensureWorkspace();
+      const rel = `.jarvis/screenshots/screen-${Date.now()}.png`;
+      const abs = resolveInsideWorkspace(rel);
+      const res = await callDesktopHelper('screenshot', { out_path: abs.split(path.sep).join('/') });
+      if (!res.ok) throw new Error(String(res.error || 'Could not capture the screen.'));
+      return {
+        ok: true,
+        output: `Screenshot saved: ${rel} (${res.width}x${res.height}). Use desktop_ocr to read its text.`,
+        data: { ...res, path: rel },
+      };
+    }
+    case 'desktop_ocr': {
+      let imagePath = args.imagePath ? resolveInsideWorkspace(String(args.imagePath)) : '';
+      if (!imagePath) {
+        const dir = resolveInsideWorkspace('.jarvis/screenshots');
+        let latest = '';
+        try {
+          const entries = await fs.readdir(dir);
+          const pngs = entries.filter((e) => e.endsWith('.png')).sort();
+          if (pngs.length) latest = path.join(dir, pngs[pngs.length - 1]);
+        } catch {
+          /* no screenshots yet */
+        }
+        if (!latest) throw new Error('No screenshot found. Run desktop_screenshot first.');
+        imagePath = latest;
+      }
+      const res = await callDesktopHelper('ocr', { image_path: imagePath.split(path.sep).join('/') }, { timeoutMs: 45000 });
+      if (!res.ok) throw new Error(String(res.error || 'OCR failed.'));
+      return { ok: true, output: String(res.text || res.note || '(no text found)'), data: res };
+    }
+    case 'open_project': {
+      const root = await ensureWorkspace();
+      const hint = String(args.name).toLowerCase();
+      const entries = await fs.readdir(root, { withFileTypes: true });
+      const dirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name);
+      const match = dirs.find((d) => d.toLowerCase() === hint) || dirs.find((d) => d.toLowerCase().includes(hint));
+      if (!match) {
+        throw new Error(`No project folder matching "${args.name}" in the workspace. Available: ${dirs.join(', ') || '(none)'}.`);
+      }
+      const abs = resolveInsideWorkspace(match);
+      const res = await callDesktopHelper('open_path', { path: abs });
+      if (!res.ok) throw new Error(String(res.error || 'Could not open the project.'));
+      return { ok: true, output: `Opened ${match} in ${res.openedIn}.`, data: res };
+    }
+    case 'dev_server_start': {
+      const res = await startBackgroundCommand(String(args.command), {
+        projectPath: args.projectPath ? String(args.projectPath) : '.',
+      });
+      if (!res.ok) throw new Error(res.error);
+      return {
+        ok: true,
+        output: `Started "${args.command}" (PID ${res.pid}). Output is logged to ${res.logPath} - read it with file_read.`,
+        data: res,
       };
     }
     default:

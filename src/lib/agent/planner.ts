@@ -28,6 +28,8 @@ Rules:
 - If the user asks a question or wants an explanation, return {"goal":"...","steps":[],"chat":true}.
 - File paths are relative to the JARVIS workspace (never absolute).
 - browser_navigate needs a full https URL.
+- Prefer browser_* tools for websites; use desktop tools (app_open, desktop_*) only for GUI apps or when browser automation cannot do the task.
+- Typing, clicking and closing windows need the user's approval, so only plan them when the task truly needs them.
 - Prefer the simplest plan that accomplishes the instruction.`;
 
 const CHAT_SYSTEM = `You are JARVIS, a concise, professional personal AI assistant.
@@ -70,6 +72,96 @@ function validatePlan(raw: Record<string, unknown> | null): Plan | null {
 export function fallbackPlan(text: string): Plan {
   const input = String(text || '').trim();
   const goal = input.slice(0, 200);
+
+  // Desktop app launching (before the website route so "open chrome" is an app).
+  const APP_ALIASES =
+    /(vs ?code|visual studio code|chrome|google chrome|terminal|cmd|command prompt|powershell|notepad|file explorer|explorer|calculator|word|excel|spotify|whatsapp|telegram|steam|vlc|edge|firefox|brave|opencode|slack|discord)/i;
+  const appMatch = input.match(/\b(?:open|launch|start)\s+(?:the\s+|my\s+)?(.+)/i);
+  if (appMatch && APP_ALIASES.test(appMatch[1]) && !/\bproject\b/i.test(input)) {
+    const alias = appMatch[1].match(APP_ALIASES)?.[0] || appMatch[1];
+    return {
+      goal,
+      steps: [{ tool: 'app_open', args: { name: alias }, description: `Open ${alias}` }],
+      needsChat: false,
+    };
+  }
+
+  // "Open my portfolio project" -> open the workspace project folder.
+  const projectMatch = input.match(/\bopen\s+(?:my\s+)?([\w-]+)\s+project\b/i);
+  if (projectMatch) {
+    return {
+      goal,
+      steps: [{ tool: 'open_project', args: { name: projectMatch[1] }, description: `Open the ${projectMatch[1]} project` }],
+      needsChat: false,
+    };
+  }
+
+  // Window switching.
+  const switchMatch = input.match(/\bswitch\s+to\s+(?:the\s+)?(.+?)(?:\s+window)?$/i);
+  if (switchMatch) {
+    return {
+      goal,
+      steps: [{ tool: 'window_switch', args: { title: switchMatch[1].trim() }, description: `Switch to ${switchMatch[1].trim()}` }],
+      needsChat: false,
+    };
+  }
+
+  if (/\b(list|show|what)\b.*\bwindows?\b/i.test(input)) {
+    return { goal, steps: [{ tool: 'window_list', args: {}, description: 'List open windows' }], needsChat: false };
+  }
+
+  // Close an app / the current application.
+  const closeMatch = input.match(/\bclose\s+(?:the\s+)?(current\s+)?(?:app(?:lication)?|window)?\s*(.*)$/i);
+  if (closeMatch && /\bclose\b/i.test(input)) {
+    const target = (closeMatch[2] || '').trim();
+    const isCurrent = Boolean(closeMatch[1]) || /current|this/i.test(input) || !target;
+    return {
+      goal,
+      steps: [
+        {
+          tool: 'app_close',
+          args: isCurrent ? {} : { name: target },
+          description: isCurrent ? 'Close the focused window' : `Close ${target}`,
+        },
+      ],
+      needsChat: false,
+    };
+  }
+
+  // Screen capture and reading.
+  if (/\bscreenshot\b/i.test(input)) {
+    return { goal, steps: [{ tool: 'desktop_screenshot', args: {}, description: 'Capture the screen' }], needsChat: false };
+  }
+  if (/\b(read|ocr|what.s on)\b.*\b(screen|page)\b/i.test(input) || /\bocr\b/i.test(input)) {
+    return { goal, steps: [{ tool: 'desktop_ocr', args: {}, description: 'Read the screen text' }], needsChat: false };
+  }
+
+  // Keyboard input.
+  const typeMatch = input.match(/^type\s+["']?(.+?)["']?$/i);
+  if (typeMatch) {
+    return { goal, steps: [{ tool: 'desktop_type', args: { text: typeMatch[1] }, description: `Type "${typeMatch[1].slice(0, 40)}"` }], needsChat: false };
+  }
+  const keysMatch = input.match(/\bpress\s+([\w+]+)/i);
+  if (keysMatch) {
+    return {
+      goal,
+      steps: [{ tool: 'desktop_keys', args: { keys: keysMatch[1].split('+') }, description: `Press ${keysMatch[1]}` }],
+      needsChat: false,
+    };
+  }
+  if (/\bnew (browser )?tab\b/i.test(input)) {
+    return { goal, steps: [{ tool: 'desktop_keys', args: { keys: ['ctrl', 't'] }, description: 'Open a new browser tab' }], needsChat: false };
+  }
+
+  // Start a dev server in the background.
+  const serverMatch = input.match(/\bstart\s+(?:the\s+)?(?:dev(?:elopment)?\s+)?server\b/i);
+  if (serverMatch) {
+    return {
+      goal,
+      steps: [{ tool: 'dev_server_start', args: { command: 'npm run dev' }, description: 'Start the development server' }],
+      needsChat: false,
+    };
+  }
 
   const siteMatch = input.match(/\b(?:open|go to|visit|launch)\s+(https?:\/\/\S+|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/\S*)?|[a-z0-9-]+\b)/i);
   if (siteMatch) {
