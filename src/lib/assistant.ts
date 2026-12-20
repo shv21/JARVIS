@@ -62,6 +62,54 @@ export type AssistantReply = {
 
 const OPTIONAL_SLOTS = ['location', 'applicationUrl', 'salary'] as const;
 
+/**
+ * Instant, natural small-talk replies - no model round trip.
+ * Deterministic rotation keeps them from being repetitive.
+ */
+function handleSmallTalk(text: string): AssistantReply | null {
+  const raw = text.trim().toLowerCase();
+  const pick = (options: string[]) => options[Math.abs(hashString(raw)) % options.length];
+
+  if (/^(hi+|hello+|hey|yo|hola|namaste)\b/.test(raw)) {
+    return {
+      reply: pick(['Hey! Good to see you. What can I help you with?', 'Hello! Ready when you are.', 'Hi there! What are we working on?']),
+      pending: null,
+      aiUsed: false,
+    };
+  }
+  if (/good (morning|afternoon|evening)/.test(raw)) {
+    const part = raw.includes('morning') ? 'morning' : raw.includes('afternoon') ? 'afternoon' : 'evening';
+    return {
+      reply: pick([`Good ${part}! Want to add a job or pick up a project?`, `Good ${part} - what's on your mind?`]),
+      pending: null,
+      aiUsed: false,
+    };
+  }
+  if (/how are you|how's it going/.test(raw)) {
+    return { reply: 'Running smoothly, thanks for asking. What can I do for you?', pending: null, aiUsed: false };
+  }
+  if (/^(thanks|thank you|thx)\b/.test(raw)) {
+    return { reply: 'Anytime. Anything else?', pending: null, aiUsed: false };
+  }
+  if (/^(bye|goodbye|good night|see you)/.test(raw)) {
+    return { reply: 'See you soon - I\u2019ll keep everything saved.', pending: null, aiUsed: false };
+  }
+  if (/\bwho are you\b|\bwhat can you do\b|\byour name\b/.test(raw)) {
+    return {
+      reply: `I'm JARVIS, your personal AI assistant. I can manage job applications, remember things for you, search the web, browse sites, run code, control your desktop and work with files in ${workspaceRoot()}.`,
+      pending: null,
+      aiUsed: false,
+    };
+  }
+  return null;
+}
+
+function hashString(value: string): number {
+  let hash = 0;
+  for (let i = 0; i < value.length; i += 1) hash = (hash * 31 + value.charCodeAt(i)) | 0;
+  return hash;
+}
+
 const EXTRACT_SYSTEM = `You extract job details from a conversation for a job-tracking assistant.
 Return JSON only, no prose, with exactly these keys:
 {"title":"","company":"","location":"","applicationUrl":"","salaryMin":null,"salaryMax":null,"salaryCurrency":"","employmentType":"","skipped":[]}
@@ -496,6 +544,9 @@ export async function handleAssistantMessage({
     }
     return { reply: 'Should I delete it? Please confirm with yes or no.', pending, aiUsed: aiUp };
   }
+
+  const smallTalk = handleSmallTalk(text);
+  if (smallTalk) return smallTalk;
 
   return startIntent(text, history, aiUp);
 }

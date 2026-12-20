@@ -272,3 +272,17 @@ test.describe('JARVIS memory system (V5)', () => {
   });
 });
 
+
+test('greets naturally without waiting for the model', async ({ page }) => {
+  await page.goto('/');
+  const input = page.getByTestId('assistant-input');
+  const conversation = page.getByTestId('conversation');
+
+  await input.fill('good morning');
+  await input.press('Enter');
+  await expect(conversation).toContainText(/Good morning/i);
+
+  await input.fill('hii');
+  await input.press('Enter');
+  await expect(conversation).toContainText(/Hey!|Hello!|Hi there!/);
+});
