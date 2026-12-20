@@ -208,10 +208,10 @@ test.describe('JARVIS memory system (V5)', () => {
     await page.getByLabel('Memory key').fill(key);
     await page.getByLabel('Memory value').fill('I love TypeScript and React');
     await page.getByLabel('Save memory').click();
-    await expect(page.getByText(key)).toBeVisible();
+    await expect(page.locator('li', { hasText: key }).first()).toBeVisible();
 
     await page.reload();
-    await expect(page.getByText(key)).toBeVisible();
+    await expect(page.locator('li', { hasText: key }).first()).toBeVisible();
 
     const input = page.getByTestId('assistant-input');
     await input.fill('what do you remember about me');
@@ -284,6 +284,7 @@ test('greets naturally without waiting for the model', async ({ page }) => {
 
   await input.fill('hii');
   await input.press('Enter');
+  await expect(input).toHaveValue('');
   await expect(conversation).toContainText(/Hey!|Hello!|Hi there!/);
 });
 
@@ -403,3 +404,4 @@ test.describe('JARVIS proactive assistant (V7)', () => {
     expect(data.content).toContain('briefing for');
   });
 });
+

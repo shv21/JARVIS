@@ -298,15 +298,16 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
             name="command"
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            disabled={sending}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
                 send(e.currentTarget.value);
               }
             }}
-            placeholder='Type a command, e.g. "add job"'
+            placeholder={sending ? 'JARVIS is replying…' : 'Type a command, e.g. "add job"'}
             autoComplete="off"
-            className="field-input flex-1"
+            className="field-input flex-1 disabled:opacity-60"
             data-testid="assistant-input"
           />
           <button

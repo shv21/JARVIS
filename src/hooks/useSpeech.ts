@@ -118,7 +118,7 @@ export function useSpeechRecognition({ onFinal }: { onFinal: (text: string) => v
 }
 
 export function useSpeechSynthesis() {
-  const [enabled, setEnabled] = useState(true);
+  const [enabled, setEnabled] = useState(false);
   const [speaking, setSpeaking] = useState(false);
 
   const speak = useCallback(
