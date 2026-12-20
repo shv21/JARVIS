@@ -286,3 +286,53 @@ test('greets naturally without waiting for the model', async ({ page }) => {
   await input.press('Enter');
   await expect(conversation).toContainText(/Hey!|Hello!|Hi there!/);
 });
+
+test('learns and recalls the user name', async ({ page }) => {
+  await page.goto('/');
+  const input = page.getByTestId('assistant-input');
+  await input.fill('my name is Shivraj');
+  await input.press('Enter');
+  await expect(page.getByTestId('conversation')).toContainText('Nice to meet you, Shivraj');
+
+  await input.fill("what's my name");
+  await input.press('Enter');
+  await expect(page.getByTestId('conversation')).toContainText('user-name');
+});
+
+test.describe('JARVIS multi-agent orchestration (V6)', () => {
+  test('coordinates multiple specialists for a compound request', async ({ page }) => {
+    await page.goto('/');
+    const input = page.getByTestId('assistant-input');
+    await input.fill('research AI coding tools and draft an email to a recruiter');
+    await input.press('Enter');
+
+    const conversation = page.getByTestId('conversation');
+    await expect(conversation).toContainText('Research Agent', { timeout: 60000 });
+    await expect(conversation).toContainText('Writing Agent');
+    await expect(conversation).toContainText(/coordinated \d+ agents/);
+  });
+
+  test('runs an explicitly named single agent', async ({ page }) => {
+    await page.goto('/');
+    const input = page.getByTestId('assistant-input');
+    await input.fill('use the writing agent to write a short leave email');
+    await input.press('Enter');
+    await expect(page.getByTestId('conversation')).toContainText('Writing Agent', { timeout: 60000 });
+  });
+
+  test('agents panel lists agents and persists enable/disable', async ({ page }) => {
+    await page.goto('/');
+    const panel = page.locator('section[aria-label="Specialist agents"]');
+    await expect(panel).toContainText('Research Agent');
+    await expect(panel).toContainText('Memory Agent');
+
+    const toggle = page.getByRole('switch', { name: 'Disable Research Agent' });
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await toggle.click();
+    await expect(page.getByRole('switch', { name: 'Enable Research Agent' })).toHaveAttribute('aria-checked', 'false');
+
+    await page.reload();
+    await expect(page.getByRole('switch', { name: 'Enable Research Agent' })).toHaveAttribute('aria-checked', 'false');
+    await page.getByRole('switch', { name: 'Enable Research Agent' }).click();
+  });
+});

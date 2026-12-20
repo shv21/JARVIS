@@ -11,7 +11,8 @@ import { JOB_STATUSES, type JobStatus } from './schemas';
 import { chatAnswer, createPlan, type Plan } from './agent/planner';
 import { runPlan, type PlanRun, type StepResult } from './agent/runtime';
 import { workspaceRoot } from './agent/workspace';
-import { buildWorkingContext } from './agent/memory';
+import { buildWorkingContext, saveMemory } from './agent/memory';
+import { orchestrate } from './agent/agents/orchestrator';
 
 /**
  * Conversation orchestrator for JARVIS.
@@ -108,6 +109,20 @@ function hashString(value: string): number {
   let hash = 0;
   for (let i = 0; i < value.length; i += 1) hash = (hash * 31 + value.charCodeAt(i)) | 0;
   return hash;
+}
+
+/** Introductions are acknowledged and stored in memory immediately. */
+async function handleIntroduction(text: string): Promise<AssistantReply | null> {
+  const match = text.match(/\bmy name is\s+([A-Za-z][A-Za-z .'’-]{1,40}?)(?:\s+got\s+it|\s*[,.!?]|$)/i);
+  if (!match) return null;
+  const name = match[1].trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (!name) return null;
+  try {
+    await saveMemory({ key: 'user-name', value: name, category: 'fact', importance: 5, pinned: true, source: 'conversation' });
+  } catch {
+    // Never block the reply on memory storage.
+  }
+  return { reply: `Nice to meet you, ${name}! I\u2019ll remember your name.`, pending: null, aiUsed: false };
 }
 
 const EXTRACT_SYSTEM = `You extract job details from a conversation for a job-tracking assistant.
@@ -456,6 +471,25 @@ async function startIntent(text: string, history: ChatMessage[], aiUp: boolean):
 }
 
 async function runUniversalAgent(text: string, history: ChatMessage[], aiUp: boolean): Promise<AssistantReply> {
+  // Multi-agent orchestration when the request spans several specialists
+  // (or explicitly names one). Falls through to the single-agent planner.
+  const orchestration = await orchestrate(text).catch(() => null);
+  if (orchestration) {
+    return {
+      reply: orchestration.reply,
+      pending: null,
+      steps: orchestration.agents.map((agent, index) => ({
+        index,
+        tool: `agent:${agent.agent}`,
+        description: `${agent.agent} agent${agent.status !== 'ok' ? ` (${agent.status})` : ''}`,
+        ok: agent.status === 'ok',
+        output: (agent.result || agent.errors.join('; ')).slice(0, 600),
+        durationMs: orchestration.durationMs,
+      })),
+      aiUsed: aiUp,
+    };
+  }
+
   // Universal agent: plan and execute with tools when the request isn't job-specific.
   const plan = await createPlan(text, history, aiUp);
   if (plan.steps.length > 0) {
@@ -544,6 +578,9 @@ export async function handleAssistantMessage({
     }
     return { reply: 'Should I delete it? Please confirm with yes or no.', pending, aiUsed: aiUp };
   }
+
+  const introduction = await handleIntroduction(text);
+  if (introduction) return introduction;
 
   const smallTalk = handleSmallTalk(text);
   if (smallTalk) return smallTalk;

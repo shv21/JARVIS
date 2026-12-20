@@ -90,3 +90,18 @@ model Setting {
   key   String @id
   value String
 }
+
+model AgentRun {
+  id              String   @id @default(cuid())
+  orchestrationId String
+  agent           String
+  task            String
+  status          String // ok | error | skipped
+  resultSummary   String?
+  error           String?
+  durationMs      Int?
+  createdAt       DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([orchestrationId])
+}

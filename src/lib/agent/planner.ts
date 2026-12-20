@@ -297,6 +297,9 @@ export function fallbackPlan(text: string): Plan {
   }
 
   // Memory commands (before the "remember X" save route, which they would otherwise match).
+  if (/\b(what.?s|do you know) my name\b/i.test(input)) {
+    return { goal, steps: [{ tool: 'memory_search', args: { query: 'user-name' }, description: 'Look up your name' }], needsChat: false };
+  }
   if (/\bwhat do you remember\b|\bmy memories\b/i.test(input)) {
     return { goal, steps: [{ tool: 'memory_search', args: {}, description: 'List what I remember' }], needsChat: false };
   }

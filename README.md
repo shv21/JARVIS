@@ -174,6 +174,38 @@ on: slam the mouse into a screen corner to abort any runaway action.
 closing windows always require your approval; the app never executes arbitrary
 shell strings from the model.
 
+## Multi-agent system
+
+The orchestrator (`src/lib/agent/agents/`) sits in front of the single-agent
+planner. When a request spans several domains (or names an agent explicitly), it
+coordinates specialists and returns one combined answer.
+
+| Agent | Handles |
+| --- | --- |
+| 🔎 Research Agent | Web research, comparisons, summaries, sources, fact-checking |
+| 🧑‍💻 Coding Agent | Concept explanations, code analysis, debugging help, snippets, reviews |
+| 🖥️ Computer Agent | Apps, desktop, browser navigation, workspace files (V3 automation) |
+| 💼 Job Agent | Opportunities, applications, follow-ups, application materials |
+| ✍️ Writing Agent | Emails, messages, documents, rewrites, tone |
+| 🧠 Memory Agent | Memory retrieval/saving and preference context (V5 system) |
+
+**Protocol** (`types.ts`): every agent receives a validated request
+(task, context, output format, constraints, permissions) and returns a validated
+response (status, result, sources, errors, actions performed, remaining work).
+
+**Coordination** (`orchestrator.ts`): the memory agent runs first so its context
+informs the rest; the others run in parallel with a 60 s timeout each, max 3
+agents, no agent-to-agent conversations. Results are aggregated, failures are
+reported honestly, and every run is stored in `AgentRun` for the dashboard.
+
+**Models** (`ollama.ts`): all agents share one Ollama runtime/model by default
+(`OLLAMA_MODEL`); a different model per agent can be added by extending
+`runSpecialist` without loading several models at once.
+
+Agents can be enabled/disabled in the **Agents** panel; the setting persists.
+Examples: "research AI coding tools and draft an email to a recruiter",
+"use the writing agent to write a leave email".
+
 ## Memory system
 
 Four layers, implemented in `src/lib/agent/memory/`:
@@ -276,6 +308,7 @@ folder creation, the code-execution approval gate, and memory save/delete/secret
 | `POST /api/memory/process` | Background extraction for an idle conversation |
 | `GET/POST /api/project-memory`, `DELETE /api/project-memory/:id` | Project memory |
 | `GET/PATCH /api/settings` | Auto-extraction toggle |
+| `GET/PATCH /api/agents` | Specialist agents (status, recent runs, enable/disable) |
 | `GET /api/agent/logs` | Recent tool activity |
 | `GET /api/health` | DB + Ollama availability |
 
@@ -300,7 +333,7 @@ src/
       memory.ts            # memory facade with secret refusal
       memory/              # V5 layers: store, retrieval, extraction, jobs, project, settings, working
       coding/              # coding agent: templates, inspector, patcher, self-debug, browser test, project memory
-prisma/schema.prisma        # Job, Memory, ProjectMemory, MemoryJob, Setting, ActionLog
+prisma/schema.prisma        # Job, Memory, ProjectMemory, MemoryJob, Setting, AgentRun, ActionLog
 tests/                     # Playwright E2E
 ```
 
