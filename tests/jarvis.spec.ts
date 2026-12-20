@@ -336,3 +336,70 @@ test.describe('JARVIS multi-agent orchestration (V6)', () => {
     await page.getByRole('switch', { name: 'Enable Research Agent' }).click();
   });
 });
+
+test.describe('JARVIS proactive assistant (V7)', () => {
+  test('adds a task in the dashboard and it persists', async ({ page }) => {
+    await page.goto('/');
+    const panel = page.locator('section[aria-label="Proactive assistant"]');
+    await panel.getByRole('button', { name: /Tasks/ }).click();
+    await page.getByLabel('Task title').fill('Review my portfolio');
+    await page.getByLabel('Add task').click();
+    await expect(panel).toContainText('Review my portfolio');
+
+    await page.reload();
+    await page.locator('section[aria-label="Proactive assistant"]').getByRole('button', { name: /Tasks/ }).click();
+    await expect(page.locator('section[aria-label="Proactive assistant"]')).toContainText('Review my portfolio');
+  });
+
+  test('a due reminder becomes a notification after a scan', async ({ page, request }) => {
+    const remind = await request.post('/api/reminders', { data: { message: 'Ping the recruiter', when: 'today' } });
+    expect(remind.ok()).toBe(true);
+
+    const tick = await request.post('/api/proactive');
+    expect(tick.ok()).toBe(true);
+
+    const notifications = await (await request.get('/api/notifications?unread=true')).json();
+    expect(notifications.items.some((n: { body: string }) => n.body.includes('Ping the recruiter'))).toBe(true);
+
+    await page.goto('/');
+    const panel = page.locator('section[aria-label="Proactive assistant"]');
+    await panel.getByRole('button', { name: /Alerts/ }).click();
+    await expect(panel).toContainText('Ping the recruiter');
+  });
+
+  test('monitors run on demand and record their result', async ({ request }) => {
+    const create = await request.post('/api/monitors', {
+      data: { type: 'project', name: 'E2E workspace', config: { projectPath: '.' }, schedule: 'daily@9' },
+    });
+    expect(create.ok()).toBe(true);
+    const { monitor } = await create.json();
+
+    await request.patch(`/api/monitors/${monitor.id}`, { data: { run: true } });
+    await request.post('/api/proactive');
+
+    // The background scheduler also runs in the test server, so poll briefly
+    // instead of assuming the explicit tick won the race.
+    await expect
+      .poll(
+        async () => {
+          const state = await (await request.get('/api/proactive')).json();
+          return state.monitors.find((m: { id: string }) => m.id === monitor.id)?.lastStatus ?? null;
+        },
+        { timeout: 30_000 }
+      )
+      .toBe('ok');
+
+    const state = await (await request.get('/api/proactive')).json();
+    const rule = state.monitors.find((m: { id: string }) => m.id === monitor.id);
+    expect(rule.lastResult).toContain('Project');
+
+    await request.delete(`/api/monitors/${monitor.id}`);
+  });
+
+  test('generates a daily briefing', async ({ request }) => {
+    const res = await request.post('/api/briefing');
+    expect(res.ok()).toBe(true);
+    const data = await res.json();
+    expect(data.content).toContain('briefing for');
+  });
+});

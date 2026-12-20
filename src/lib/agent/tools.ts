@@ -22,6 +22,10 @@ import { patchFile } from './coding/patcher';
 import { runSelfDebug } from './coding/selfDebug';
 import { runBrowserTest } from './coding/browserTest';
 import { saveProjectNote, searchProjectNotes } from './coding/projectMemory';
+import { completeTask, createTask, deleteTask, listTasks, updateTask } from '../proactive/tasks';
+import { createReminder } from '../proactive/reminders';
+import { generateBriefing } from '../proactive/briefing';
+import { createMonitor, deleteMonitor, listMonitors, runMonitor, setMonitorEnabled } from '../proactive/monitors';
 
 /**
  * Agent tool registry - the ONLY way the AI can touch the outside world.
@@ -100,6 +104,20 @@ export const agentToolArgs = {
     project: z.string().trim().max(120).optional(),
     query: z.string().trim().max(200).optional(),
   }),
+  task_management: z.object({
+    action: z.enum(['create', 'list', 'update', 'complete', 'delete']),
+    args: z.record(z.unknown()).optional(),
+  }),
+  reminder_create: z.object({
+    message: z.string().trim().min(1).max(500),
+    when: z.string().trim().min(1).max(200),
+    recurrence: z.enum(['daily', 'weekly', 'weekdays', 'monthly']).nullable().optional(),
+  }),
+  briefing_get: z.object({}),
+  monitor_management: z.object({
+    action: z.enum(['create', 'list', 'toggle', 'delete', 'run']),
+    args: z.record(z.unknown()).optional(),
+  }),
 };
 
 export type AgentToolName = keyof typeof agentToolArgs;
@@ -142,6 +160,10 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   browser_test: 'Open a running project in the browser, check for console errors and structure, verify expected text, and capture a screenshot. Args: url, expectText?.',
   project_memory_save: 'Remember a durable note about a project (purpose, stack, decision, known issue...). Args: project, note, category?.',
   project_memory_search: 'Look up project notes. Args: project?, query?.',
+  task_management: 'Manage personal tasks. Args: action (create|list|update|complete|delete), args (title, priority, dueAt, recurrence, status, id...).',
+  reminder_create: 'Schedule a one-time or recurring reminder in natural language. Args: message, when (e.g. "tomorrow 9am", "in 2 hours", "every Monday"), recurrence?.',
+  briefing_get: 'Generate today\u2019s briefing (tasks, deadlines, follow-ups, monitors, alerts). Args: none.',
+  monitor_management: 'Manage monitoring rules. Args: action (create|list|toggle|delete|run), args (type research|project|job_followups, name, query, projectPath, schedule, id, enabled).',
 };
 
 export const AGENT_TOOL_CATALOG = (Object.keys(agentToolArgs) as AgentToolName[])
@@ -673,6 +695,135 @@ async function executeAgentToolImpl(name: AgentToolName, args: Record<string, un
           : 'No project notes found.',
         data: notes,
       };
+    }
+    case 'task_management': {
+      const action = String(args.action);
+      const a = (args.args || {}) as Record<string, unknown>;
+      const resolveTaskId = async (): Promise<string> => {
+        const directId = String(a.id || '');
+        if (directId) return directId;
+        const hint = String(a.title || a.hint || '').trim();
+        if (!hint) throw new Error('Tell me which task (title or id).');
+        const found = await prisma.task.findMany({ where: { title: { contains: hint }, status: { not: 'completed' } }, take: 2 });
+        if (found.length === 0) throw new Error(`No open task matches "${hint}".`);
+        if (found.length > 1) throw new Error(`Multiple tasks match "${hint}": ${found.map((t) => t.title).join('; ')}. Be more specific.`);
+        return found[0].id;
+      };
+      if (action === 'create') {
+        const task = await createTask({
+          title: String(a.title || ''),
+          description: a.description ? String(a.description) : undefined,
+          priority: (a.priority as 'low' | 'medium' | 'high') || 'medium',
+          dueAt: a.dueAt ? new Date(String(a.dueAt)) : null,
+          recurrence: a.recurrence ? String(a.recurrence) : null,
+          project: a.project ? String(a.project) : null,
+        });
+        return { ok: true, output: `Task created: ${task.title}${task.dueAt ? ` (due ${task.dueAt.toLocaleString()})` : ''}.`, data: task };
+      }
+      if (action === 'list') {
+        const tasks = await listTasks({ status: a.status ? String(a.status) : undefined });
+        const open = tasks.filter((t) => t.status !== 'completed');
+        return {
+          ok: true,
+          output: open.length
+            ? open.map((t) => `- [${t.status}/${t.priority}] ${t.title}${t.dueAt ? ` (due ${t.dueAt.toLocaleDateString()})` : ''}`).join('\n')
+            : 'No tasks found.',
+          data: tasks,
+        };
+      }
+      if (action === 'update') {
+        const id = await resolveTaskId();
+        const task = await updateTask(id, {
+          ...(a.title ? { title: String(a.title) } : {}),
+          ...(a.priority ? { priority: a.priority as 'low' | 'medium' | 'high' } : {}),
+          ...(a.status ? { status: String(a.status) } : {}),
+          ...(a.dueAt ? { dueAt: new Date(String(a.dueAt)) } : {}),
+          ...(a.progress !== undefined ? { progress: Number(a.progress) } : {}),
+        });
+        return { ok: true, output: `Updated "${task.title}" (${task.status}).`, data: task };
+      }
+      if (action === 'complete') {
+        const id = await resolveTaskId();
+        const result = await completeTask(id);
+        return {
+          ok: true,
+          output: `Completed "${result.task.title}".${result.next ? ` Next occurrence: ${result.next.dueAt?.toLocaleDateString()}.` : ''}`,
+          data: result,
+        };
+      }
+      if (action === 'delete') {
+        const id = await resolveTaskId();
+        await deleteTask(id);
+        return { ok: true, output: 'Task deleted.' };
+      }
+      throw new Error(`Unknown task action "${action}".`);
+    }
+    case 'reminder_create': {
+      const reminder = await createReminder({
+        message: String(args.message),
+        when: String(args.when),
+        recurrence: (args.recurrence as string) || null,
+      });
+      return {
+        ok: true,
+        output: `Reminder scheduled for ${reminder.remindAt.toLocaleString()}: ${reminder.message}${reminder.recurrence ? ` (repeats ${reminder.recurrence})` : ''}.`,
+        data: reminder,
+      };
+    }
+    case 'briefing_get': {
+      const result = await generateBriefing();
+      return { ok: true, output: result.content, data: result };
+    }
+    case 'monitor_management': {
+      const action = String(args.action);
+      const a = (args.args || {}) as Record<string, unknown>;
+      const resolveRuleId = async (): Promise<string> => {
+        const directId = String(a.id || '');
+        if (directId) return directId;
+        const hint = String(a.name || a.query || '').trim();
+        if (!hint) throw new Error('Tell me which monitoring rule (name or id).');
+        const found = await prisma.monitorRule.findMany({ where: { name: { contains: hint } }, take: 2 });
+        if (found.length === 0) throw new Error(`No monitoring rule matches "${hint}".`);
+        if (found.length > 1) throw new Error(`Multiple rules match: ${found.map((m) => m.name).join('; ')}.`);
+        return found[0].id;
+      };
+      if (action === 'create') {
+        const monitor = await createMonitor({
+          type: (a.type as 'research' | 'project' | 'job_followups') || 'research',
+          name: String(a.name || a.query || 'Monitor'),
+          config: { query: a.query, projectPath: a.projectPath },
+          schedule: a.schedule ? String(a.schedule) : undefined,
+        });
+        return { ok: true, output: `Monitoring enabled: ${monitor.name} (${monitor.type}, ${monitor.schedule}).`, data: monitor };
+      }
+      if (action === 'list') {
+        const monitors = await listMonitors();
+        return {
+          ok: true,
+          output: monitors.length
+            ? monitors
+                .map((m) => `- ${m.enabled ? '🟢' : '⚪'} [${m.type}] ${m.name} (${m.schedule})${m.lastResult ? ` - last: ${m.lastResult.slice(0, 80)}` : ''}`)
+                .join('\n')
+            : 'No monitoring rules yet.',
+          data: monitors,
+        };
+      }
+      if (action === 'toggle') {
+        const id = await resolveRuleId();
+        const monitor = await setMonitorEnabled(id, a.enabled === undefined ? false : Boolean(a.enabled));
+        return { ok: true, output: `${monitor.enabled ? 'Resumed' : 'Paused'} monitoring: ${monitor.name}.`, data: monitor };
+      }
+      if (action === 'delete') {
+        const id = await resolveRuleId();
+        await deleteMonitor(id);
+        return { ok: true, output: 'Monitoring rule deleted.' };
+      }
+      if (action === 'run') {
+        const id = await resolveRuleId();
+        const summary = await runMonitor(id);
+        return { ok: true, output: summary };
+      }
+      throw new Error(`Unknown monitor action "${action}".`);
     }
     default:
       throw new Error(`Tool "${name}" is not implemented.`);

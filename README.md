@@ -174,6 +174,41 @@ on: slam the mouse into a screen corner to abort any runaway action.
 closing windows always require your approval; the app never executes arbitrary
 shell strings from the model.
 
+## Proactive assistant
+
+`src/lib/proactive/` turns JARVIS from reactive to proactive, reusing the
+existing agents, memory and tool registry:
+
+- **Tasks** (`tasks.ts`): create/update/complete/delete, priorities, deadlines,
+  progress, recurring tasks (completing one spawns the next occurrence).
+- **Reminders** (`reminders.ts` + `naturalTime.ts`): one-time and recurring
+  reminders from natural language ("tomorrow 9am", "in 2 hours", "every Monday"),
+  snooze and history, interpreted in the machine's time zone.
+- **Notifications** (`notifications.ts`): in-app feed with read/dismiss/snooze,
+  priorities, dedupe keys, quiet hours and a daily limit that suppress
+  interruptions (high priority always passes).
+- **Briefing** (`briefing.ts`): concise daily summary - focus tasks, overdue and
+  due-today items, reminders in 24 h, job follow-ups, monitors, failed runs.
+  Generated automatically at `briefing:hour` or on request.
+- **Monitors** (`monitors.ts`): explicitly configured rules only - research
+  topics, project health checks and job follow-ups, each on an `hourly` /
+  `daily@9` / `weekly@mon@9` schedule.
+- **Scheduler** (`scheduler.ts`): a persistent `ScheduledRun` queue with atomic
+  claims, one retry chain (max 3 attempts, backoff), 2-minute run timeouts,
+  minute-bucket duplicate prevention, stale-run recovery, and proactive scans
+  (due reminders, overdue tasks, follow-ups, briefing, failed-run alerts).
+
+**Background execution honesty:** the scheduler runs inside the JARVIS server
+process (started from `instrumentation.ts` on Windows/Node), not in a browser tab.
+It keeps working while the server runs; if the app is closed nothing executes and
+queued work simply runs after the next start. There is no separate Windows
+service - run `npm run dev` / `npm start` to keep JARVIS alive.
+
+**Voice commands**: "remind me to follow up with the recruiter tomorrow",
+"what tasks are pending?", "what should I focus on today?", "mark my portfolio
+task as completed", "keep checking for new AI jobs every morning",
+"stop monitoring my portfolio project", "give me my briefing".
+
 ## Multi-agent system
 
 The orchestrator (`src/lib/agent/agents/`) sits in front of the single-agent
@@ -309,6 +344,12 @@ folder creation, the code-execution approval gate, and memory save/delete/secret
 | `GET/POST /api/project-memory`, `DELETE /api/project-memory/:id` | Project memory |
 | `GET/PATCH /api/settings` | Auto-extraction toggle |
 | `GET/PATCH /api/agents` | Specialist agents (status, recent runs, enable/disable) |
+| `GET/POST /api/tasks`, `PATCH/DELETE /api/tasks/:id` | Personal tasks |
+| `GET/POST /api/reminders`, `PATCH/DELETE /api/reminders/:id` | Reminders (snooze/dismiss) |
+| `GET /api/notifications`, `PATCH/DELETE /api/notifications/:id` | Notification feed |
+| `GET/POST /api/monitors`, `PATCH/DELETE /api/monitors/:id` | Monitoring rules (toggle / run now) |
+| `GET/POST /api/briefing` | Latest / generate a briefing |
+| `GET/POST /api/proactive` | Proactive dashboard state / force a scheduler pass |
 | `GET /api/agent/logs` | Recent tool activity |
 | `GET /api/health` | DB + Ollama availability |
 
@@ -333,7 +374,7 @@ src/
       memory.ts            # memory facade with secret refusal
       memory/              # V5 layers: store, retrieval, extraction, jobs, project, settings, working
       coding/              # coding agent: templates, inspector, patcher, self-debug, browser test, project memory
-prisma/schema.prisma        # Job, Memory, ProjectMemory, MemoryJob, Setting, AgentRun, ActionLog
+prisma/schema.prisma        # Job, Memory, ProjectMemory, MemoryJob, Setting, AgentRun, Task, Reminder, Notification, MonitorRule, ScheduledRun, Briefing, ActionLog
 tests/                     # Playwright E2E
 ```
 

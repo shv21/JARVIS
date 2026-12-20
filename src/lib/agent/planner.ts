@@ -296,6 +296,93 @@ export function fallbackPlan(text: string): Plan {
     };
   }
 
+  // Proactive assistant commands (V7).
+  const remindMatch = input.match(/\bremind me (?:to|about)\s+(.+)/i);
+  if (remindMatch) {
+    const rest = remindMatch[1].trim();
+    const timeMatch = rest.match(
+      /\b(tomorrow.*|today.*|tonight.*|in\s+\d+\s+(?:minutes?|mins?|hours?|hrs?|days?|weeks?).*|every\s+(?:day|week|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday).*|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?.*|next\s+week.*)$/i
+    );
+    const message = (timeMatch ? rest.slice(0, timeMatch.index) : rest).trim().replace(/[.,;]$/, '');
+    const when = (timeMatch ? timeMatch[1] : 'tomorrow').trim();
+    return {
+      goal,
+      steps: [
+        {
+          tool: 'reminder_create',
+          args: { message: message || rest, when },
+          description: `Remind you: ${message || rest} (${when})`,
+        },
+      ],
+      needsChat: false,
+    };
+  }
+
+  if (/\b(briefing|what should i focus on|what to do today)\b/i.test(input)) {
+    return { goal, steps: [{ tool: 'briefing_get', args: {}, description: 'Prepare your briefing' }], needsChat: false };
+  }
+
+  const completeMatch = input.match(/\bmark\s+(?:my\s+)?(.+?)\s+(?:task\s+)?as\s+(?:completed|complete|done)\b/i);
+  if (completeMatch) {
+    return {
+      goal,
+      steps: [
+        {
+          tool: 'task_management',
+          args: { action: 'complete', args: { title: completeMatch[1].trim() } },
+          description: `Complete task "${completeMatch[1].trim()}"`,
+        },
+      ],
+      needsChat: false,
+    };
+  }
+
+  if (/\b(pending\s+tasks?|tasks?\s+pending|what tasks|my tasks)\b/i.test(input)) {
+    return {
+      goal,
+      steps: [{ tool: 'task_management', args: { action: 'list', args: { status: 'pending' } }, description: 'List pending tasks' }],
+      needsChat: false,
+    };
+  }
+
+  const stopMonitor = input.match(/\bstop\s+(?:monitoring|watching)\s+(.+)/i);
+  if (stopMonitor) {
+    return {
+      goal,
+      steps: [
+        {
+          tool: 'monitor_management',
+          args: { action: 'toggle', args: { name: stopMonitor[1].trim(), enabled: false } },
+          description: `Stop monitoring ${stopMonitor[1].trim()}`,
+        },
+      ],
+      needsChat: false,
+    };
+  }
+
+  const monitorMatch = input.match(/\b(?:keep\s+checking|monitor|watch)\b\s*(?:for\s+)?(.+)/i);
+  if (monitorMatch) {
+    const schedule = /\bweek(ly)?\b/i.test(input) ? 'weekly@mon@9' : 'daily@9';
+    const query = monitorMatch[1]
+      .replace(/\b(every|daily|each)\b.*$/i, '')
+      .replace(/\b(and|then)\b.*$/i, '')
+      .trim()
+      .slice(0, 120);
+    if (query) {
+      return {
+        goal,
+        steps: [
+          {
+            tool: 'monitor_management',
+            args: { action: 'create', args: { type: 'research', name: query.slice(0, 80), query, schedule } },
+            description: `Monitor: ${query}`,
+          },
+        ],
+        needsChat: false,
+      };
+    }
+  }
+
   // Memory commands (before the "remember X" save route, which they would otherwise match).
   if (/\b(what.?s|do you know) my name\b/i.test(input)) {
     return { goal, steps: [{ tool: 'memory_search', args: { query: 'user-name' }, description: 'Look up your name' }], needsChat: false };

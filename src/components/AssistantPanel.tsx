@@ -244,7 +244,9 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          send(input);
+          // Read the live DOM value - avoids losing fast input to a stale state closure.
+          const live = String(new FormData(e.currentTarget).get('command') || '');
+          send(live || input);
         }}
         className="border-t border-white/5 p-3"
       >
@@ -293,8 +295,15 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
           </label>
           <input
             id="assistant-input"
+            name="command"
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                send(e.currentTarget.value);
+              }
+            }}
             placeholder='Type a command, e.g. "add job"'
             autoComplete="off"
             className="field-input flex-1"
@@ -302,7 +311,6 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
           />
           <button
             type="submit"
-            disabled={!input.trim() || sending}
             aria-label="Send command"
             className="btn-primary h-11 w-11 !rounded-full !px-0"
           >

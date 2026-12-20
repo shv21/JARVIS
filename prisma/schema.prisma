@@ -105,3 +105,87 @@ model AgentRun {
   @@index([createdAt])
   @@index([orchestrationId])
 }
+
+model Task {
+  id          String    @id @default(cuid())
+  title       String
+  description String?
+  priority    String    @default("medium") // low | medium | high
+  status      String    @default("pending") // pending | in_progress | completed | cancelled
+  dueAt       DateTime?
+  recurrence  String? // daily | weekly | weekdays | monthly | null
+  progress    Int       @default(0)
+  project     String?
+  source      String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  completedAt DateTime?
+
+  @@index([status])
+  @@index([dueAt])
+}
+
+model Reminder {
+  id         String    @id @default(cuid())
+  message    String
+  remindAt   DateTime
+  recurrence String? // daily | weekly | weekdays | monthly | null
+  status     String    @default("pending") // pending | fired | dismissed
+  snoozedTo  DateTime?
+  firedAt    DateTime?
+  taskId     String?
+  createdAt  DateTime  @default(now())
+
+  @@index([status, remindAt])
+}
+
+model Notification {
+  id         String    @id @default(cuid())
+  dedupeKey  String?   @unique
+  title      String
+  body       String
+  priority   String    @default("normal") // low | normal | high
+  kind       String    @default("general") // reminder | task | research | monitor | system | briefing
+  read       Boolean   @default(false)
+  dismissed  Boolean   @default(false)
+  snoozedTo  DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([read, createdAt])
+}
+
+model MonitorRule {
+  id         String    @id @default(cuid())
+  type       String // research | project | job_followups
+  name       String
+  config     String    @default("{}")
+  schedule   String    @default("0 9 * * *")
+  enabled    Boolean   @default(true)
+  lastRunAt  DateTime?
+  lastStatus String?
+  lastResult String?
+  createdAt  DateTime  @default(now())
+}
+
+/// Persistent background job queue (survives restarts).
+model ScheduledRun {
+  id        String    @id @default(cuid())
+  ruleId    String?
+  kind      String // research | project_check | job_followups | briefing | scan
+  payload   String    @default("{}")
+  runAt     DateTime
+  status    String    @default("pending") // pending | running | done | failed | cancelled
+  attempts  Int       @default(0)
+  lastError String?
+  result    String?
+  lockedAt  DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([status, runAt])
+}
+
+model Briefing {
+  id        String   @id @default(cuid())
+  content   String
+  createdAt DateTime @default(now())
+}
