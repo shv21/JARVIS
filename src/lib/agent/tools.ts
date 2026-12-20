@@ -26,6 +26,7 @@ import { completeTask, createTask, deleteTask, listTasks, updateTask } from '../
 import { createReminder } from '../proactive/reminders';
 import { generateBriefing } from '../proactive/briefing';
 import { createMonitor, deleteMonitor, listMonitors, runMonitor, setMonitorEnabled } from '../proactive/monitors';
+import { runIntegrationTool } from '../integrations';
 
 /**
  * Agent tool registry - the ONLY way the AI can touch the outside world.
@@ -118,6 +119,60 @@ export const agentToolArgs = {
     action: z.enum(['create', 'list', 'toggle', 'delete', 'run']),
     args: z.record(z.unknown()).optional(),
   }),
+  gmail: z.object({
+    action: z.enum(['search', 'list', 'read', 'draft', 'send']),
+    query: z.string().trim().max(300).optional(),
+    id: z.string().trim().max(300).optional(),
+    to: z.string().trim().max(300).optional(),
+    subject: z.string().trim().max(300).optional(),
+    body: z.string().max(8000).optional(),
+    limit: z.coerce.number().int().min(1).max(20).optional(),
+  }),
+  calendar: z.object({
+    action: z.enum(['list', 'create', 'update', 'cancel']),
+    id: z.string().trim().max(300).optional(),
+    summary: z.string().trim().max(300).optional(),
+    start: z.string().trim().max(60).optional(),
+    end: z.string().trim().max(60).optional(),
+    from: z.string().trim().max(60).optional(),
+    to: z.string().trim().max(60).optional(),
+    description: z.string().max(2000).optional(),
+    location: z.string().trim().max(200).optional(),
+    force: z.boolean().optional(),
+    limit: z.coerce.number().int().min(1).max(50).optional(),
+  }),
+  drive: z.object({
+    action: z.enum(['search', 'read', 'upload']),
+    query: z.string().trim().max(200).optional(),
+    id: z.string().trim().max(300).optional(),
+    name: z.string().trim().max(200).optional(),
+    content: z.string().max(50000).optional(),
+    mimeType: z.string().trim().max(100).optional(),
+  }),
+  github: z.object({
+    action: z.enum(['repos', 'repo', 'issues', 'pulls', 'commits', 'create_issue', 'activity']),
+    owner: z.string().trim().max(100).optional(),
+    repo: z.string().trim().max(200).optional(),
+    state: z.enum(['open', 'closed', 'all']).optional(),
+    title: z.string().trim().max(300).optional(),
+    body: z.string().max(5000).optional(),
+    limit: z.coerce.number().int().min(1).max(50).optional(),
+  }),
+  telegram: z.object({
+    action: z.enum(['send', 'updates', 'me', 'set_webhook']),
+    chatId: z.string().trim().max(100).optional(),
+    text: z.string().max(4000).optional(),
+    url: z.string().trim().max(500).optional(),
+    limit: z.coerce.number().int().min(1).max(50).optional(),
+  }),
+  notion: z.object({
+    action: z.enum(['search', 'read', 'create_page']),
+    query: z.string().trim().max(200).optional(),
+    pageId: z.string().trim().max(200).optional(),
+    title: z.string().trim().max(200).optional(),
+    content: z.string().max(5000).optional(),
+    parentPageId: z.string().trim().max(200).optional(),
+  }),
 };
 
 export type AgentToolName = keyof typeof agentToolArgs;
@@ -164,6 +219,12 @@ export const TOOL_DESCRIPTIONS: Record<AgentToolName, string> = {
   reminder_create: 'Schedule a one-time or recurring reminder in natural language. Args: message, when (e.g. "tomorrow 9am", "in 2 hours", "every Monday"), recurrence?.',
   briefing_get: 'Generate today\u2019s briefing (tasks, deadlines, follow-ups, monitors, alerts). Args: none.',
   monitor_management: 'Manage monitoring rules. Args: action (create|list|toggle|delete|run), args (type research|project|job_followups, name, query, projectPath, schedule, id, enabled).',
+  gmail: 'Read, search, draft and send email via Gmail. Args: action (search|list|read|draft|send), query, id, to, subject, body, limit?. Sending needs approval.',
+  calendar: 'View and manage Google Calendar. Args: action (list|create|update|cancel), summary, start, end, from, to, id, description, location, force?, limit?. Changes need approval and check conflicts.',
+  drive: 'Google Drive files. Args: action (search|read|upload), query, id, name, content, mimeType?. Uploads need approval.',
+  github: 'GitHub data and actions. Args: action (repos|repo|issues|pulls|commits|create_issue|activity), owner, repo (owner/name), state, title, body, limit?. Creating issues needs approval.',
+  telegram: 'Telegram bot: send notifications or read updates. Args: action (send|updates|me|set_webhook), chatId, text, url, limit?. Sending needs approval.',
+  notion: 'Notion pages. Args: action (search|read|create_page), query, pageId, title, content, parentPageId?. Creating pages needs approval.',
 };
 
 export const AGENT_TOOL_CATALOG = (Object.keys(agentToolArgs) as AgentToolName[])
@@ -177,6 +238,12 @@ export function permissionFor(name: AgentToolName, args: Record<string, unknown>
   if (name === 'browser_click' && clickLooksSensitive(String(args.selector || ''))) return 'confirm';
   if (name === 'job_management' && args.action === 'delete') return 'confirm';
   if (name === 'memory_forget') return 'confirm';
+  if (name === 'gmail' && args.action === 'send') return 'confirm';
+  if (name === 'calendar' && ['create', 'update', 'cancel'].includes(String(args.action))) return 'confirm';
+  if (name === 'drive' && args.action === 'upload') return 'confirm';
+  if (name === 'github' && args.action === 'create_issue') return 'confirm';
+  if (name === 'telegram' && args.action === 'send') return 'confirm';
+  if (name === 'notion' && args.action === 'create_page') return 'confirm';
   return 'safe';
 }
 
@@ -824,6 +891,16 @@ async function executeAgentToolImpl(name: AgentToolName, args: Record<string, un
         return { ok: true, output: summary };
       }
       throw new Error(`Unknown monitor action "${action}".`);
+    }
+    case 'notion':
+    case 'gmail':
+    case 'calendar':
+    case 'drive':
+    case 'github':
+    case 'telegram': {
+      const result = await runIntegrationTool(name, args as Record<string, unknown>);
+      if (!result.ok) throw new Error(result.output);
+      return { ok: true, output: result.output, data: result.data };
     }
     default:
       throw new Error(`Tool "${name}" is not implemented.`);

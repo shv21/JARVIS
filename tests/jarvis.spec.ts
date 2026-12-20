@@ -405,3 +405,41 @@ test.describe('JARVIS proactive assistant (V7)', () => {
   });
 });
 
+
+test.describe('JARVIS integrations (V8)', () => {
+  test('shows integration status and rejects an invalid credential', async ({ page }) => {
+    await page.goto('/');
+    const panel = page.locator('section[aria-label="Integrations"]');
+    await expect(panel).toContainText('GitHub');
+    await expect(panel).toContainText('Not connected');
+
+    await page.getByLabel('GitHub token').fill('ghp_invalidTokenForTesting1234567890');
+    await panel.locator('li', { hasText: 'GitHub' }).getByRole('button', { name: 'Connect' }).click();
+    await expect(panel).toContainText(/rejected|Could not/i, { timeout: 20000 });
+    await expect(page.getByLabel('Disconnect GitHub')).toHaveCount(0);
+  });
+
+  test('checks GitHub activity through the assistant without a token', async ({ page }) => {
+    await page.goto('/');
+    const input = page.getByTestId('assistant-input');
+    await input.fill('check github activity for shv21');
+    await input.press('Enter');
+    const conversation = page.getByTestId('conversation');
+    await expect(conversation).toContainText('JARVIS', { timeout: 60000 });
+  });
+
+  test('telegram webhook rejects unsigned requests', async ({ request }) => {
+    const res = await request.post('/api/integrations/telegram/webhook', {
+      data: { message: { text: '/status', chat: { id: 1 } } },
+    });
+    expect([401, 503]).toContain(res.status());
+  });
+
+  test('disconnect removes stored credentials', async ({ request }) => {
+    const res = await request.post('/api/integrations/github/disconnect');
+    expect(res.ok()).toBe(true);
+    const list = await (await request.get('/api/integrations')).json();
+    const github = list.items.find((i: { provider: string }) => i.provider === 'github');
+    expect(github.status).toBe('not_connected');
+  });
+});

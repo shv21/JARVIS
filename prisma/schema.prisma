@@ -189,3 +189,20 @@ model Briefing {
   content   String
   createdAt DateTime @default(now())
 }
+
+model IntegrationAccount {
+  id              String    @id @default(cuid())
+  provider        String    @unique // google | github | telegram | notion
+  label           String?
+  authType        String    @default("token") // oauth | token | bot
+  status          String    @default("connected") // connected | error | disconnected
+  scopes          String    @default("")
+  accessTokenEnc  String?
+  refreshTokenEnc String?
+  expiresAt       DateTime?
+  meta            String    @default("{}")
+  lastSyncAt      DateTime?
+  lastError       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}

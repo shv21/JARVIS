@@ -174,6 +174,78 @@ on: slam the mouse into a screen corner to abort any runaway action.
 closing windows always require your approval; the app never executes arbitrary
 shell strings from the model.
 
+## Integrations
+
+External services live in `src/lib/integrations/` behind a central registry. Tokens
+are encrypted with AES-256-GCM (`crypto.ts`; key from `JARVIS_ENCRYPTION_KEY` or the
+gitignored `.jarvis/integration.key`), never stored in memory or plaintext, and only
+provider adapters ever read them. The agent reaches services through validated
+tools (`gmail`, `calendar`, `drive`, `github`, `telegram`, `notion`), with approval
+required for sends, event changes, uploads, issue creation and page creation.
+
+The **Integrations** panel shows live status, granted scopes, last sync and errors,
+and lets you connect or disconnect each provider independently. Credentials are
+verified with the provider before being stored (no fake "Connected" state).
+
+### Environment variables
+
+```env
+APP_BASE_URL="http://localhost:3000"      # used to build OAuth redirect URIs
+GOOGLE_CLIENT_ID=""                      # Google OAuth client
+GOOGLE_CLIENT_SECRET=""
+GITHUB_TOKEN=""                          # optional; public GitHub data works without it
+TELEGRAM_BOT_TOKEN=""                    # optional if connected from the dashboard
+NOTION_TOKEN=""                          # optional if connected from the dashboard
+NOTION_PARENT_PAGE_ID=""                 # page where JARVIS creates notes
+JARVIS_ENCRYPTION_KEY=""                  # optional; a local key file is generated otherwise
+```
+
+### Google (Gmail · Calendar · Drive)
+
+1. Open <https://console.cloud.google.com/apis/credentials> and create an **OAuth client ID** of type *Web application*.
+2. Enable the **Gmail API**, **Google Calendar API** and **Google Drive API** for the project.
+3. Add this authorized redirect URI exactly:
+   `http://localhost:3000/api/integrations/oauth/callback`
+   (or `${APP_BASE_URL}/api/integrations/oauth/callback`).
+4. Put the client ID/secret in `.env`, restart, then click **Sign in with Google** in the Integrations panel.
+5. Revoke access any time at <https://myaccount.google.com/permissions>.
+
+Scopes requested: `gmail.readonly`, `gmail.compose`, `gmail.send`, `calendar`,
+`drive.file`, `drive.readonly`. Free quota: Gmail/Calendar/Drive have generous free
+per-user quotas (rate limits apply).
+
+### GitHub
+
+Create a fine-grained token at <https://github.com/settings/tokens> with read access
+to repositories (and *issues: write* only if you want JARVIS to create issues).
+Paste it in the Integrations panel, or set `GITHUB_TOKEN`. Without a token, public
+repository data works with a 60 requests/hour limit.
+
+### Telegram
+
+1. Talk to <https://t.me/BotFather>, create a bot, copy the token.
+2. Paste it in Integrations (verified with `getMe`).
+3. For remote status messages, expose the app and set the webhook:
+   `POST /api/integrations/telegram/connect` style tool call `telegram { action: "set_webhook", url: "https://your-host/api/integrations/telegram/webhook" }`.
+   Incoming requests are validated with Telegram's `X-Telegram-Bot-Api-Secret-Token`
+   header (derived from the bot token). Only `/status` is executed remotely.
+   This is a *bot* - it has no access to your personal Telegram account.
+
+### Notion
+
+Create an internal integration at <https://www.notion.so/my-integrations>, copy the
+token into Integrations, and **share the target page with the integration** (⋯ →
+Connections). Set `NOTION_PARENT_PAGE_ID` or pass `parentPageId` when creating notes.
+
+### Troubleshooting
+
+- `state_mismatch` after Google sign-in: cookies are blocked or the redirect URL
+  differs from the one registered - both must match `APP_BASE_URL`.
+- `invalid_grant` on refresh: the Google connection was revoked - disconnect and reconnect.
+- GitHub `HTTP 401`: token expired - disconnect and paste a new one.
+- Rate limits: GitHub without a token is 60/h; Bing-based research may throttle.
+- All integrations are optional - JARVIS keeps working with local features only.
+
 ## Proactive assistant
 
 `src/lib/proactive/` turns JARVIS from reactive to proactive, reusing the

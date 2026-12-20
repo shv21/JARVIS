@@ -278,6 +278,41 @@ export function fallbackPlan(text: string): Plan {
     };
   }
 
+  // External integrations (V8).
+  if (/\b(check|show|read)\b.*\b(emails?|gmail|inbox)\b/i.test(input)) {
+    return {
+      goal,
+      steps: [{ tool: 'gmail', args: { action: 'search', query: 'is:unread' }, description: 'Check unread email' }],
+      needsChat: false,
+    };
+  }
+  if (/\b(meetings?|calendar|schedule|availability)\b/i.test(input) && /\b(show|what|check|my|tomorrow|today|upcoming)\b/i.test(input)) {
+    const tomorrow = /\btomorrow\b/i.test(input);
+    const now = new Date();
+    const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() + (tomorrow ? 1 : 0));
+    const dayEnd = new Date(dayStart.getTime() + 86400000);
+    return {
+      goal,
+      steps: [
+        {
+          tool: 'calendar',
+          args: tomorrow ? { action: 'list', from: dayStart.toISOString(), to: dayEnd.toISOString() } : { action: 'list' },
+          description: tomorrow ? 'Check tomorrow\u2019s schedule' : 'Check your calendar',
+        },
+      ],
+      needsChat: false,
+    };
+  }
+  if (/\bgithub\b/i.test(input) && /\b(activity|recent|latest|check|show)\b/i.test(input)) {
+    const owner =
+      input.match(/github\.com\/([\w-]+)/i)?.[1] || input.match(/\bgithub\b.*?\b(?:for|of)\s+([\w-]+)/i)?.[1];
+    return {
+      goal,
+      steps: [{ tool: 'github', args: { action: 'activity', ...(owner ? { owner } : {}) }, description: 'Check GitHub activity' }],
+      needsChat: false,
+    };
+  }
+
   const searchMatch = input.match(/\b(?:search(?:\s+for)?|find(?:\s+information\s+about)?|research|look\s+up)\s+(.+)/i);
   if (searchMatch) {
     return {
