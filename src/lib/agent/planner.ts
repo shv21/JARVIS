@@ -1,6 +1,7 @@
 import { chatJson, type ChatMessage } from '../ollama';
 import { AGENT_TOOL_CATALOG, agentToolArgs, type AgentToolName } from './tools';
 import { memoryContext } from './memory';
+import { workspaceRoot } from './workspace';
 
 export type PlanStep = {
   tool: AgentToolName;
@@ -166,13 +167,30 @@ export function fallbackPlan(text: string): Plan {
     return { goal, steps: [{ tool: 'file_list', args: {}, description: 'List workspace files' }], needsChat: false };
   }
 
+  // "where is my folder / file / workspace?" -> list the workspace (shows absolute paths)
+  if (/\b(where|location|path)\b/i.test(input) && /\b(folder|file|workspace|project|notes?)\b/i.test(input)) {
+    const folder = input.match(/\b(?:folder|directory)\s+(?:called\s+|named\s+)?["']?([\w .-]+?)["']?(?:\s*$|\s+(?:is|was)\b)/i)?.[1]?.trim();
+    return {
+      goal,
+      steps: [
+        {
+          tool: 'file_list',
+          args: folder ? { path: folder } : {},
+          description: folder ? `Show where "${folder}" is` : 'Show where the workspace files are',
+        },
+      ],
+      needsChat: false,
+    };
+  }
+
   return { goal, steps: [], needsChat: true };
 }
 
 export async function createPlan(text: string, history: ChatMessage[], aiUp: boolean): Promise<Plan> {
   if (aiUp) {
     const memories = await memoryContext();
-    const system = memories ? `${PLANNER_SYSTEM}\n\nLong-term memory about the user:\n${memories}` : PLANNER_SYSTEM;
+    const base = `${PLANNER_SYSTEM}\nThe workspace root on disk is: ${workspaceRoot()}`;
+    const system = memories ? `${base}\n\nLong-term memory about the user:\n${memories}` : base;
     const raw = await chatJson(system, [...history.slice(-6), { role: 'user', content: text }]);
     const plan = validatePlan(raw);
     if (plan) return plan;

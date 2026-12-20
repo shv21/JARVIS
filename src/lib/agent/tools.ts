@@ -309,14 +309,14 @@ async function executeAgentToolImpl(name: AgentToolName, args: Record<string, un
       const rows = entries.slice(0, 200).map((e) => `${e.isDirectory() ? '[dir] ' : '      '}${e.name}`);
       return {
         ok: true,
-        output: `${relativeToWorkspace(abs)}/\n${rows.join('\n') || '(empty)'}`,
-        data: entries.map((e) => ({ name: e.name, dir: e.isDirectory() })),
+        output: `Workspace root: ${workspaceRoot()}\nContents of ${abs}:\n${rows.join('\n') || '(empty)'}`,
+        data: { absolutePath: abs, entries: entries.map((e) => ({ name: e.name, dir: e.isDirectory() })) },
       };
     }
     case 'folder_create': {
       const abs = resolveInsideWorkspace(String(args.path));
       await fs.mkdir(abs, { recursive: true });
-      return { ok: true, output: `Folder ready: ${relativeToWorkspace(abs)}/`, data: { path: relativeToWorkspace(abs) } };
+      return { ok: true, output: `Folder ready: ${abs}`, data: { path: relativeToWorkspace(abs), absolutePath: abs } };
     }
     case 'file_rename': {
       const absFrom = resolveInsideWorkspace(String(args.from));

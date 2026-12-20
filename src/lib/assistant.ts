@@ -10,6 +10,7 @@ import { executeTool, findJobsByHint, getStatistics, toJobSummary } from './tool
 import { JOB_STATUSES, type JobStatus } from './schemas';
 import { chatAnswer, createPlan, type Plan } from './agent/planner';
 import { runPlan, type PlanRun, type StepResult } from './agent/runtime';
+import { workspaceRoot } from './agent/workspace';
 
 /**
  * Conversation orchestrator for JARVIS.
@@ -409,7 +410,7 @@ async function startIntent(text: string, history: ChatMessage[], aiUp: boolean):
       return {
         reply:
           answer ||
-          'I can manage jobs, search the web, browse sites, run code in my workspace and create projects. Try "search for backend jobs in Pune" or "create a folder called notes".',
+          `I can manage jobs, search the web, browse sites, run code and work with files. My workspace is ${workspaceRoot()}. Try "search for backend jobs in Pune" or "create a folder called notes".`,
         pending: null,
         aiUsed: aiUp,
       };

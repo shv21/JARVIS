@@ -134,3 +134,20 @@ test.describe('JARVIS agent tools (fallback planner)', () => {
     await expect(page.getByText(/won.t store credentials/i)).toBeVisible();
   });
 });
+
+test('reports where workspace files live', async ({ page }) => {
+  await page.goto('/');
+  const input = page.getByTestId('assistant-input');
+
+  await input.fill('create a folder called Where Test');
+  await input.press('Enter');
+  await expect(page.getByTestId('conversation')).toContainText('Folder ready');
+
+  await input.fill('give me location of the folder');
+  await input.press('Enter');
+  const conversation = page.getByTestId('conversation');
+  await expect(conversation).toContainText('Workspace root:');
+  await expect(conversation).toContainText('Where Test');
+
+  fs.rmSync(path.join(process.env.USERPROFILE || '', 'JARVIS-Workspace', 'Where Test'), { recursive: true, force: true });
+});
