@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Expand,
   Hand,
   Loader2,
   Mic,
@@ -13,6 +14,7 @@ import {
   Square,
   Volume2,
   VolumeX,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useSpeechRecognition, useSpeechSynthesis } from '@/hooks/useSpeech';
@@ -49,7 +51,13 @@ function screenshotPathFrom(output: string): string | null {
   return match ? match[1].replace(/\\/g, '/') : null;
 }
 
-function StepTimeline({ steps }: { steps: AgentStep[] }) {
+function StepTimeline({
+  steps,
+  onOpenScreenshot,
+}: {
+  steps: AgentStep[];
+  onOpenScreenshot: (path: string) => void;
+}) {
   return (
     <ul className="mt-2 space-y-1" aria-label="Task steps">
       {steps.map((step) => {
@@ -65,11 +73,27 @@ function StepTimeline({ steps }: { steps: AgentStep[] }) {
               <span className="font-mono text-[10px] uppercase tracking-wide text-slate-500">{step.tool}</span>{' '}
               <span className={step.ok ? 'text-slate-300' : 'text-red-300'}>{step.description}</span>
               {shot && (
-                <img
-                  src={`/api/workspace-file?path=${encodeURIComponent(shot)}`}
-                  alt="Screenshot captured by JARVIS"
-                  className="mt-1 max-h-56 rounded-lg border border-white/10"
-                />
+                <button
+                  type="button"
+                  onClick={() => onOpenScreenshot(shot)}
+                  data-testid="screenshot-thumbnail"
+                  title="Click to view full screen"
+                  aria-label="View screenshot full screen"
+                  className="group relative mt-1 block cursor-zoom-in overflow-hidden rounded-lg border border-white/10 focus:outline-none focus:ring-2 focus:ring-neon-500"
+                >
+                  <img
+                    src={`/api/workspace-file?path=${encodeURIComponent(shot)}`}
+                    alt="Screenshot captured by JARVIS"
+                    className="max-h-56 transition group-hover:opacity-90"
+                  />
+                  <span
+                    className="absolute right-1.5 top-1.5 flex items-center gap-1 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-white"
+                    aria-hidden="true"
+                  >
+                    <Expand className="h-3 w-3" />
+                    Full screen
+                  </span>
+                </button>
               )}
               {!step.ok && step.output && (
                 <span className="mt-0.5 block break-words text-[10px] text-red-400/80">{step.output.slice(0, 200)}</span>
@@ -97,6 +121,7 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [level, setLevel] = useState(0);
   const [vadNote, setVadNote] = useState<string | null>(null);
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastSpokenRef = useRef('');
@@ -261,6 +286,16 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
   }, [messages, sending]);
 
+  // Full-screen screenshot: close with Escape.
+  useEffect(() => {
+    if (!lightboxSrc) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxSrc(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxSrc]);
+
   // Background memory extraction: once the conversation goes idle, let the
   // server pull out durable memories (idempotent, fire-and-forget).
   useEffect(() => {
@@ -297,6 +332,7 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
   const englishVoices = voices.filter((v) => /^(en|hi)/i.test(v.lang));
 
   return (
+    <>
     <section
       id="assistant"
       aria-label="JARVIS assistant"
@@ -352,7 +388,9 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
               </span>
               <div className="max-w-[85%] rounded-xl rounded-tl-sm border border-white/5 bg-white/[0.04] px-3 py-2">
                 <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-slate-200">{message.content}</p>
-                {message.steps && message.steps.length > 0 && <StepTimeline steps={message.steps} />}
+                {message.steps && message.steps.length > 0 && (
+                  <StepTimeline steps={message.steps} onOpenScreenshot={setLightboxSrc} />
+                )}
               </div>
             </div>
           ) : (
@@ -573,5 +611,35 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
         </div>
       </form>
     </section>
+
+    {lightboxSrc && (
+      <div
+        data-testid="screenshot-lightbox"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Screenshot full screen"
+        className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 p-4"
+        onClick={() => setLightboxSrc(null)}
+      >
+        <button
+          type="button"
+          onClick={() => setLightboxSrc(null)}
+          aria-label="Close full screen screenshot"
+          className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
+        >
+          <X className="h-5 w-5" />
+        </button>
+        <img
+          src={`/api/workspace-file?path=${encodeURIComponent(lightboxSrc)}`}
+          alt="Screenshot captured by JARVIS - full screen"
+          className="max-h-[92vh] max-w-[96vw] rounded-lg object-contain shadow-2xl"
+          onClick={(e) => e.stopPropagation()}
+        />
+        <p className="absolute bottom-4 left-1/2 -translate-x-1/2 text-[11px] text-slate-400">
+          Click outside the image or press Esc to close
+        </p>
+      </div>
+    )}
+    </>
   );
 }
