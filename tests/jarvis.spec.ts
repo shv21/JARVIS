@@ -450,6 +450,11 @@ test.describe('JARVIS voice system (V9)', () => {
     const panel = page.locator('section[aria-label="JARVIS assistant"]');
     await expect(panel.getByTestId('voice-state')).toHaveText('Idle');
 
+    // Voice-first orb is the primary control, labelled to start a conversation.
+    await expect(panel.getByTestId('voice-orb')).toBeVisible();
+    await expect(panel.getByTestId('voice-orb')).toHaveAttribute('aria-label', 'Start voice conversation');
+    await expect(panel.getByTestId('voice-status-text')).toHaveText('Tap to talk');
+
     await panel.getByLabel('Voice language').selectOption('hi');
     await panel.getByLabel('Voice settings').click();
     await page.locator('#voice-rate').fill('1.3');

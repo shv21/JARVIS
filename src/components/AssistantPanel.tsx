@@ -4,11 +4,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Expand,
-  Hand,
   Loader2,
   Mic,
   MicOff,
-  Repeat,
   Send,
   Settings2,
   Square,
@@ -312,12 +310,21 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
     return () => clearTimeout(timer);
   }, [messages]);
 
-  const toggleMic = () => {
-    if (speech.listening) {
+  // Voice-first orb: tap to start a continuous voice conversation (spoken
+  // replies on, keeps listening after each reply, barge-in by speaking),
+  // tap again while JARVIS talks to interrupt, tap while listening to end.
+  const toggleVoiceMode = () => {
+    if (speaking) {
+      stopSpeaking();
+      return;
+    }
+    if (continuous || speech.listening) {
+      setContinuous(false);
       speech.stop();
       return;
     }
-    if (speaking) stopSpeaking();
+    setTtsEnabled(true);
+    setContinuous(true);
     speech.start();
   };
 
@@ -330,6 +337,21 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
   }[voiceState];
 
   const englishVoices = voices.filter((v) => /^(en|hi)/i.test(v.lang));
+
+  const lastAssistantText =
+    [...messages].reverse().find((message) => message.role === 'assistant')?.content || '';
+  const orbLabel = speaking
+    ? 'Interrupt JARVIS'
+    : continuous || speech.listening
+      ? 'End voice conversation'
+      : 'Start voice conversation';
+  const orbStatusText = speaking
+    ? 'JARVIS is speaking'
+    : speech.listening
+      ? 'Listening'
+      : sending
+        ? 'Thinking…'
+        : 'Tap to talk';
 
   return (
     <>
@@ -378,8 +400,116 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
         </div>
       </div>
 
+      {/* Voice stage */}
+      <div className="flex shrink-0 flex-col items-center px-4 pb-1 pt-5">
+        <div className="relative">
+          {speech.listening && (
+            <>
+              <span className="pointer-events-none absolute inset-0 animate-pulse-ring rounded-full bg-neon-500/40" aria-hidden="true" />
+              <span className="pointer-events-none absolute inset-0 animate-pulse-ring rounded-full bg-neon-500/30 [animation-delay:600ms]" aria-hidden="true" />
+            </>
+          )}
+          <button
+            type="button"
+            onClick={toggleVoiceMode}
+            disabled={!speech.supported && !speaking}
+            data-testid="voice-orb"
+            aria-label={orbLabel}
+            aria-pressed={continuous || speech.listening}
+            title={speech.supported ? orbLabel : 'Voice input is not supported in this browser - type instead'}
+            style={
+              speech.listening
+                ? { transform: `scale(${1 + Math.min(level * 1.5, 0.12)})` }
+                : undefined
+            }
+            className={`relative flex h-36 w-36 items-center justify-center rounded-full transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-neon-500 disabled:cursor-not-allowed sm:h-40 sm:w-40 ${
+              speaking
+                ? 'animate-pulse bg-gradient-to-br from-arc-500 to-neon-600 text-white shadow-glow'
+                : sending
+                  ? 'bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/40'
+                  : speech.listening
+                    ? 'bg-gradient-to-br from-neon-500 to-arc-600 text-ink-950 shadow-glow'
+                    : speech.supported
+                      ? 'bg-gradient-to-br from-white/10 to-white/5 text-neon-400 ring-1 ring-neon-500/40 hover:text-neon-300 hover:ring-neon-400'
+                      : 'bg-white/5 text-slate-600 ring-1 ring-white/10'
+            }`}
+          >
+            {sending ? (
+              <Loader2 className="h-10 w-10 animate-spin" aria-hidden="true" />
+            ) : speaking ? (
+              <Square className="h-8 w-8" aria-hidden="true" />
+            ) : speech.supported ? (
+              <Mic className="h-10 w-10" aria-hidden="true" />
+            ) : (
+              <MicOff className="h-10 w-10" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+
+        <p className="mt-4 text-sm font-semibold text-slate-100" data-testid="voice-status-text">
+          {orbStatusText}
+        </p>
+
+        {speech.listening && (
+          <span className="mt-1.5 flex items-end gap-1" aria-hidden="true">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <span
+                key={i}
+                className="w-1 origin-bottom rounded-full bg-neon-400 transition-transform"
+                style={{
+                  height: `${6 + Math.min(18, level * 260 + i * 2)}px`,
+                  transform: `scaleY(${0.5 + Math.min(1, level * 22)})`,
+                  animation: level < 0.01 ? `bar-bounce 1s ease-in-out ${i * 120}ms infinite` : undefined,
+                }}
+              />
+            ))}
+          </span>
+        )}
+
+        <div className="mt-1.5 min-h-[2.25rem] max-w-md text-center" aria-live="polite">
+          {speech.interim ? (
+            <p className="text-sm leading-snug text-neon-300">&ldquo;{speech.interim}&rdquo;</p>
+          ) : lastAssistantText && voiceState === 'speaking' ? (
+            <p className="line-clamp-2 text-[13px] leading-snug text-slate-400">{lastAssistantText}</p>
+          ) : null}
+        </div>
+
+        <p className="text-center text-[11px] text-slate-500">
+          {speaking
+            ? 'Tap the orb — or just start speaking — to interrupt'
+            : speech.listening
+              ? 'Just talk. Tap the orb to end the voice conversation.'
+              : !speech.supported
+                ? 'Voice input is not supported in this browser — type below instead'
+                : 'Tap the orb and talk — JARVIS keeps listening after each reply'}
+        </p>
+
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+          <select
+            value={settings.language}
+            onChange={(e) => setSettings((s) => ({ ...s, language: e.target.value as VoiceSettings['language'] }))}
+            aria-label="Voice language"
+            className="rounded-md border border-white/10 bg-ink-900 px-1.5 py-0.5 text-[10px] text-slate-400"
+          >
+            <option value="auto">Auto language</option>
+            <option value="en">English</option>
+            <option value="hi">हिन्दी (Hindi)</option>
+            <option value="hinglish">Hinglish</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => setSettingsOpen((v) => !v)}
+            aria-label="Voice settings"
+            aria-expanded={settingsOpen}
+            className="inline-flex items-center gap-1 rounded-md border border-white/10 px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-slate-200"
+          >
+            <Settings2 className="h-3 w-3" /> Voice settings
+          </button>
+        </div>
+      </div>
+
       {/* Conversation */}
-      <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto px-4 py-4" data-testid="conversation">
+      <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4" data-testid="conversation">
         {messages.map((message) =>
           message.role === 'assistant' ? (
             <div key={message.id} className="flex items-start gap-2.5">
@@ -406,25 +536,6 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
           <div className="flex items-center gap-2 text-[11px] text-slate-500" data-testid="thinking">
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             JARVIS is thinking…
-          </div>
-        )}
-
-        {speech.listening && (
-          <div className="flex items-center gap-2 text-[11px] font-medium text-neon-400">
-            <span className="flex items-end gap-0.5" aria-hidden="true">
-              {[0, 1, 2, 3, 4].map((i) => (
-                <span
-                  key={i}
-                  className="w-1 origin-bottom rounded-full bg-neon-400 transition-transform"
-                  style={{
-                    height: `${6 + Math.min(18, level * 260 + i * 2)}px`,
-                    transform: `scaleY(${0.5 + Math.min(1, level * 22)})`,
-                    animation: level < 0.01 ? `bar-bounce 1s ease-in-out ${i * 120}ms infinite` : undefined,
-                  }}
-                />
-              ))}
-            </span>
-            Listening{speech.interim ? `: "${speech.interim}"` : '…'}
           </div>
         )}
 
@@ -500,60 +611,6 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
         className="border-t border-white/5 p-3"
       >
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setContinuous((v) => !v)}
-            aria-pressed={continuous}
-            aria-label="Toggle continuous conversation"
-            title="Continuous conversation"
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition ${
-              continuous ? 'bg-neon-500/20 text-neon-400' : 'text-slate-500 hover:bg-white/5 hover:text-slate-300'
-            }`}
-          >
-            <Repeat className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onPointerDown={() => setPttHeld(true)}
-            onPointerUp={() => setPttHeld(false)}
-            onPointerLeave={() => setPttHeld(false)}
-            disabled={!speech.supported}
-            aria-label="Push to talk (hold)"
-            title="Push to talk - hold (or hold Space)"
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition ${
-              pttHeld ? 'bg-amber-400/20 text-amber-300' : 'text-slate-500 hover:bg-white/5 hover:text-slate-300'
-            }`}
-          >
-            <Hand className="h-3.5 w-3.5" />
-          </button>
-
-          <div className="relative">
-            {speech.listening && (
-              <>
-                <span className="pointer-events-none absolute inset-0 animate-pulse-ring rounded-full bg-neon-500/40" aria-hidden="true" />
-                <span className="pointer-events-none absolute inset-0 animate-pulse-ring rounded-full bg-neon-500/30 [animation-delay:600ms]" aria-hidden="true" />
-              </>
-            )}
-            <button
-              type="button"
-              onClick={toggleMic}
-              disabled={!speech.supported}
-              aria-label={speech.listening ? 'Stop listening' : 'Speak to JARVIS'}
-              aria-pressed={speech.listening}
-              title={speech.supported ? undefined : 'Voice input is not supported in this browser - type instead'}
-              className={`relative flex h-11 w-11 items-center justify-center rounded-full transition-all ${
-                speech.listening
-                  ? 'bg-neon-500 text-ink-950 shadow-glow'
-                  : speech.supported
-                    ? 'border border-neon-500/30 bg-neon-500/10 text-neon-400 hover:bg-neon-500/20'
-                    : 'cursor-not-allowed border border-white/10 bg-white/5 text-slate-600'
-              }`}
-            >
-              {speech.supported ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
-            </button>
-          </div>
-
           <label htmlFor="assistant-input" className="visually-hidden">
             Type a command
           </label>
@@ -569,7 +626,7 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
                 send(e.currentTarget.value);
               }
             }}
-            placeholder={sending ? 'JARVIS is replying…' : 'Type a command, e.g. "add job"'}
+            placeholder={sending ? 'JARVIS is replying…' : 'Or type a command, e.g. "add job"'}
             autoComplete="off"
             className="field-input flex-1 disabled:opacity-60"
             data-testid="assistant-input"
@@ -579,36 +636,6 @@ export function AssistantPanel({ onJobsChanged, aiStatus }: Props) {
           </button>
         </div>
 
-        <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-[10px] text-slate-600">
-          <select
-            value={settings.language}
-            onChange={(e) => setSettings((s) => ({ ...s, language: e.target.value as VoiceSettings['language'] }))}
-            aria-label="Voice language"
-            className="rounded-md border border-white/10 bg-ink-900 px-1.5 py-0.5 text-[10px] text-slate-400"
-          >
-            <option value="auto">Auto language</option>
-            <option value="en">English</option>
-            <option value="hi">हिन्दी (Hindi)</option>
-            <option value="hinglish">Hinglish</option>
-          </select>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen((v) => !v)}
-            aria-label="Voice settings"
-            aria-expanded={settingsOpen}
-            className="inline-flex items-center gap-1 rounded-md border border-white/10 px-1.5 py-0.5 hover:text-slate-300"
-          >
-            <Settings2 className="h-2.5 w-2.5" /> Voice settings
-          </button>
-          <span
-            className="inline-flex cursor-not-allowed items-center gap-1 rounded-md border border-white/5 px-1.5 py-0.5 text-slate-700"
-            title="Wake word is not implemented - use push-to-talk or continuous mode"
-          >
-            Wake word (off)
-          </span>
-          <span>·</span>
-          <span>Voice uses your browser · nothing is recorded</span>
-        </div>
       </form>
     </section>
 
