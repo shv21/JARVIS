@@ -571,5 +571,17 @@ test.describe('JARVIS screenshot rendering (V10 polish)', () => {
 
     const traversal = await request.get('/api/workspace-file?path=../.env');
     expect(traversal.status()).toBe(404);
+
+    // Thumbnail is clickable and opens the full-screen lightbox.
+    await page.getByTestId('screenshot-thumbnail').last().click();
+    const lightbox = page.getByTestId('screenshot-lightbox');
+    await expect(lightbox).toBeVisible();
+    const fullSrc = await lightbox.locator('img').getAttribute('src');
+    expect(fullSrc).toContain('/api/workspace-file?path=');
+    await expect(lightbox.locator('img')).toBeVisible();
+
+    // Escape closes it.
+    await page.keyboard.press('Escape');
+    await expect(lightbox).toHaveCount(0);
   });
 });
